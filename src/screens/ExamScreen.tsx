@@ -38,6 +38,8 @@ type Props = {
   onOpenSourceUrl?: (url: string, title?: string) => void;
   onRefresh?: () => void;
   isRefreshing?: boolean;
+  accessToken?: string;
+  uuIdentity?: string;
 };
 
 export function ExamScreen({
@@ -50,6 +52,8 @@ export function ExamScreen({
   onOpenSourceUrl,
   onRefresh,
   isRefreshing = false,
+  accessToken,
+  uuIdentity,
 }: Props) {
   const subjectChoices = useMemo(
     () => Array.from(new Map(subjects.map((s) => [cleanSubjectName(s.name).toLowerCase(), s])).values()),
@@ -211,18 +215,18 @@ export function ExamScreen({
 
   useEffect(() => {
     let isMounted = true;
-    getAvailableExamSlots(allExams.map((e) => e.id), subjects).then((slots) => {
+    getAvailableExamSlots(allExams.map((e) => e.id), subjects, accessToken, uuIdentity).then((slots) => {
       if (isMounted) setAvailableSlots(slots);
     });
     return () => {
       isMounted = false;
     };
-  }, [allExams, subjects]);
+  }, [allExams, subjects, accessToken, uuIdentity]);
 
   const handleEnroll = async (slot: AvailableExamSlot) => {
     setBookingLoadingId(slot.id);
     try {
-      const result = await bookExamSlot(slot.id, allExams, undefined, slot);
+      const result = await bookExamSlot(slot.id, allExams, accessToken, slot);
       updateExamsList(result.updatedExams);
       setAvailableSlots(result.updatedSlots);
       setSelectedExamId(result.newExam.id);
@@ -252,7 +256,7 @@ export function ExamScreen({
           onPress: async () => {
             setBookingLoadingId(slot.id);
             try {
-              const result = await cancelExamSlotBooking(slot.id, allExams);
+              const result = await cancelExamSlotBooking(slot.id, allExams, accessToken);
               updateExamsList(result.updatedExams);
               setAvailableSlots(result.updatedSlots);
               Alert.alert('Odhlášeno', `Byl jsi úspěšně odhlášen z termínu ${slot.title}.`);

@@ -131,14 +131,91 @@ export const INITIAL_AVAILABLE_SLOTS: AvailableExamSlot[] = [
 ];
 
 /**
+ * Načte reálné vypsané termíny k přihlášení přímo z Plus4U uuBookingEngine API.
+ */
+export async function fetchAvailableExamSlotsFromApi(
+  token: string,
+  uuIdentity: string,
+  baseUri = BOOKING_ENGINE_BASE_URI
+): Promise<AvailableExamSlot[]> {
+  if (!baseUri || !baseUri.trim() || !token) {
+    return [];
+  }
+
+  const commands = ['slot/list', 'bookingSlot/list', 'term/list'];
+  for (const cmd of commands) {
+    try {
+      const result = await callUuCmd<BookingListResult>(baseUri, cmd, {
+        token,
+        method: 'GET',
+        dtoIn: {
+          studentUuIdentity: uuIdentity,
+          pageInfo: { pageIndex: 0, pageSize: 200 },
+        },
+      });
+      const items = result?.itemList;
+      if (!Array.isArray(items) || items.length === 0) continue;
+
+      const mapped: AvailableExamSlot[] = [];
+      for (const item of items) {
+        if (!item || !item.oid) continue;
+        const examDate = item.startTime || item.date || item.toTs || '';
+        if (examDate && !isDateInCurrentSemester(examDate)) continue;
+
+        const subjectName = cleanSubjectName(item.subjectName || item.courseName || item.name || 'Předmět');
+        const capacity = typeof item.capacity === 'number' ? item.capacity : (typeof item.maxCapacity === 'number' ? item.maxCapacity : 30);
+        const enrolledCount = typeof item.enrolledCount === 'number' ? item.enrolledCount : (typeof item.occupiedCapacity === 'number' ? item.occupiedCapacity : 0);
+
+        mapped.push({
+          id: String(item.oid),
+          subjectId: item.studyGroupOid || item.subjectOid || subjectName.toLowerCase(),
+          subjectName,
+          code: item.code || item.subjectCode || '',
+          title: item.name || 'Zkouškový termín',
+          date: examDate,
+          location: item.location || item.room || (item.onlineUrl ? 'Online – MS Teams' : 'Učebna neuvedena'),
+          examiner: item.examiner || item.teacher || 'Zkoušející neuveden',
+          capacity,
+          enrolledCount,
+          isEnrolled: Boolean(item.isEnrolled || item.state === 'booked' || item.state === 'enrolled'),
+          examType: /písem|test/i.test(item.name || '') ? 'test' : 'oral',
+          notes: item.desc,
+        });
+      }
+      if (mapped.length > 0) return mapped;
+    } catch {
+      // Zkusí další variantu uuCommandu
+    }
+  }
+  return [];
+}
+
+/**
  * Načte aktuální seznam vypsaných termínů pro zápis.
- * Zohledňuje reálné předměty studenta, lokální změny zápisů a synchronizuje stav s existujícími zkouškami.
+ * Pokud je přihlášený uživatel a nakonfigurovaná adresa uuBookingEngine, volá živé školní API.
+ * Jinak zohledňuje reálné předměty studenta, lokální změny zápisů a synchronizuje stav s existujícími zkouškami.
  */
 export async function getAvailableExamSlots(
   enrolledExamIds: string[] = [],
-  enrolledSubjects: Subject[] = []
+  enrolledSubjects: Subject[] = [],
+  token?: string,
+  uuIdentity?: string
 ): Promise<AvailableExamSlot[]> {
   try {
+    if (token && uuIdentity && BOOKING_ENGINE_BASE_URI) {
+      const liveSlots = await fetchAvailableExamSlotsFromApi(token, uuIdentity);
+      if (liveSlots.length > 0) {
+        const synced = liveSlots.map((slot) => ({
+          ...slot,
+          isEnrolled:
+            slot.isEnrolled ||
+            enrolledExamIds.some((id) => id === slot.id || id === `booking_${slot.id}` || id === `study_oral_exam_${slot.id}`),
+        }));
+        await AsyncStorage.setItem(STORAGE_KEY_CUSTOM_BOOKINGS, JSON.stringify(synced));
+        return synced;
+      }
+    }
+
     const raw = await AsyncStorage.getItem(STORAGE_KEY_CUSTOM_BOOKINGS);
     let slots: AvailableExamSlot[] = raw ? JSON.parse(raw) : [...INITIAL_AVAILABLE_SLOTS];
 

@@ -8,6 +8,7 @@ import { Alert, AppState, Platform, useColorScheme } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { enableScreens } from 'react-native-screens';
 import { Plus4ULoginModal } from './src/components/Plus4ULoginModal';
+import { CommandPaletteModal } from './src/components/CommandPaletteModal';
 
 enableScreens(true);
 import { SchoolPortalModal } from './src/components/SchoolPortalModal';
@@ -19,6 +20,7 @@ import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { ScheduleScreen } from './src/screens/ScheduleScreen';
 import { TasksScreen } from './src/screens/TasksScreen';
 import { TextbooksScreen } from './src/screens/TextbooksScreen';
+import { sampleData } from './src/services/sampleData';
 import {
   checkStoredSessionState,
   completePlus4ULogin,
@@ -39,13 +41,17 @@ import {
   sendInstantTestNotification,
 } from './src/services/notifications';
 import { updateWidgetSnapshot } from './src/services/widgetBridge';
+import { bookKitService } from './src/services/bookKitService';
 import { textbookService } from './src/services/textbookService';
+import { isWeb, useWebGlobalStyles } from './src/theme/platform';
+import { ThemeModeContext, type ThemeModePreference } from './src/theme/theme';
 const emptyData: StudentData = { subjects: [], tasks: [], exams: [] };
 import type { StudentData, TaskItem } from './src/types/models';
 
 const Tab = createBottomTabNavigator();
 const storageKeyData = (identity: string) => `studentflow.data.v3.${identity}`;
 const storageKeyOnboarding = 'studentflow.onboarding.seen.v1';
+const storageKeyThemeMode = 'studentflow.theme.mode.v1';
 
 export default function App() {
   const scheme = useColorScheme();
@@ -58,6 +64,36 @@ export default function App() {
   const [portalTarget, setPortalTarget] = useState<{ url: string; title?: string } | null>(null);
   const [showOnboarding, setShowOnboarding] = useState<boolean | null>(null);
   const [syncToast, setSyncToast] = useState<SyncToastPayload | null>(null);
+  const [themeMode, setThemeModeState] = useState<ThemeModePreference>('system');
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [isDemoMode, setIsDemoMode] = useState(false);
+
+  const setThemeMode = useCallback((nextMode: ThemeModePreference) => {
+    setThemeModeState(nextMode);
+    AsyncStorage.setItem(storageKeyThemeMode, nextMode).catch(() => undefined);
+  }, []);
+
+  const cycleThemeMode = useCallback(() => {
+    setThemeModeState((prev) => {
+      const next: ThemeModePreference =
+        prev === 'system' ? 'dark' : prev === 'dark' ? 'light' : 'system';
+      AsyncStorage.setItem(storageKeyThemeMode, next).catch(() => undefined);
+      return next;
+    });
+  }, []);
+
+  // Global Cmd+K / Ctrl+K shortcut on Web & Desktop to open Command Palette
+  useEffect(() => {
+    if (!isWeb || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const navigationRef = useRef<any>(null);
   const currentSession = useRef<Session | null>(null);
@@ -85,11 +121,15 @@ export default function App() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [seen, sessionState] = await Promise.all([
+      const [seen, sessionState, storedTheme] = await Promise.all([
         AsyncStorage.getItem(storageKeyOnboarding),
         checkStoredSessionState(),
+        AsyncStorage.getItem(storageKeyThemeMode),
       ]);
       if (!mounted) return;
+      if (storedTheme === 'dark' || storedTheme === 'light' || storedTheme === 'system') {
+        setThemeModeState(storedTheme);
+      }
 
       if (sessionState.session) {
         currentSession.current = sessionState.session;
@@ -182,9 +222,11 @@ export default function App() {
     };
   }, []);
 
-  // Deep linking target from notifications
+  // Deep linking target from notifications & cross-screen filters
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [activeExamId, setActiveExamId] = useState<string | null>(null);
+  const [filterTasksSubjectId, setFilterTasksSubjectId] = useState<string | null>(null);
+  const [filterTextbooksSubjectId, setFilterTextbooksSubjectId] = useState<string | null>(null);
 
   // Notification click / tap response listener
   useEffect(() => {
@@ -277,8 +319,21 @@ export default function App() {
 
       update(nextData);
 
-      // Zabezpečený automatický cache učebnic pro zapsané předměty studenta
-      textbookService.runAutoCacheForEnrolledSubjects(nextData.subjects, activeSession.uuIdentity)
+      // 1. Zabezpečený automatický cache reálných uuBookKit učebnic nalezených v Plus4U + katalogu
+      bookKitService
+        .syncAndCacheRealBooks(
+          parsed.discoveredBooks ?? [],
+          activeSession.idToken,
+          activeSession.uuIdentity,
+          nextData.subjects
+        )
+        .then(() =>
+          // 2. Následně doplníme lokální offline cache pro zbylé zapsané předměty
+          textbookService.runAutoCacheForEnrolledSubjects(
+            nextData.subjects,
+            activeSession.uuIdentity
+          )
+        )
         .catch((e) => console.warn('Auto cache textbooks notice:', e));
 
       if (showAlert) {
@@ -417,6 +472,13 @@ export default function App() {
     });
   }, []);
 
+  const handleUpdateTask = useCallback((updatedTask: TaskItem) => {
+    update({
+      ...dataRef.current,
+      tasks: dataRef.current.tasks.map((t) => (t.id === updatedTask.id ? updatedTask : t)),
+    });
+  }, []);
+
   const handleDeleteTask = useCallback((id: string) => {
     if (dataRef.current.tasks.find(item => item.id === id)?.source) return;
     update({
@@ -432,6 +494,14 @@ export default function App() {
 
   const handleOpenOnboarding = useCallback(() => setShowOnboarding(true), []);
   const handleOpenSourceUrl = useCallback((url: string, title?: string) => setPortalTarget({ url, title }), []);
+  const handleOpenSearch = useCallback(() => setShowCommandPalette(true), []);
+  const handleLoadDemoData = useCallback(() => {
+    setIsDemoMode(true);
+    update({
+      ...sampleData,
+      studentName: 'Ukázkový student',
+    });
+  }, []);
 
   const renderDashboard = useCallback(({ navigation }: any) => (
     <DashboardScreen
@@ -448,38 +518,56 @@ export default function App() {
       isSyncing={isSyncing}
       onTestNotification={handleTestNotification}
       onOpenSourceUrl={handleOpenSourceUrl}
+      onOpenSearch={handleOpenSearch}
+      onLoadDemoData={handleLoadDemoData}
+      isDemoMode={isDemoMode}
     />
-  ), [data, connected, sessionExpired, handleStartLogin, logout, handleOpenOnboarding, handleToggleTask, handleManualSync, isSyncing, handleTestNotification, handleOpenSourceUrl]);
+  ), [data, connected, sessionExpired, handleStartLogin, logout, handleOpenOnboarding, handleToggleTask, handleManualSync, isSyncing, handleTestNotification, handleOpenSourceUrl, handleOpenSearch, handleLoadDemoData, isDemoMode]);
 
   const renderSchedule = useCallback(({ navigation }: any) => (
     <ScheduleScreen
       subjects={data.subjects}
-      onNavigateToTasks={() => navigation.navigate('Úkoly')}
-      onNavigateToTextbooks={() => navigation.navigate('Učebnice')}
+      onNavigateToTasks={(subject) => {
+        if (subject?.name) {
+          setFilterTasksSubjectId(subject.name);
+        }
+        navigation.navigate('Úkoly');
+      }}
+      onNavigateToTextbooks={(subject) => {
+        if (subject?.id) {
+          setFilterTextbooksSubjectId(subject.id);
+        }
+        navigation.navigate('Učebnice');
+      }}
+      onRefresh={session ? handleManualSync : undefined}
+      isRefreshing={isSyncing}
     />
-  ), [data.subjects]);
+  ), [data.subjects, session, handleManualSync, isSyncing]);
 
   const renderTextbooks = useCallback(() => (
     <TextbooksScreen
       studentSubjects={data.subjects}
       studentIdentity={session?.uuIdentity ?? "default"}
       sessionToken={session?.idToken}
+      initialSelectedSubjectId={filterTextbooksSubjectId}
     />
-  ), [data.subjects, session?.uuIdentity, session?.idToken]);
+  ), [data.subjects, session?.uuIdentity, session?.idToken, filterTextbooksSubjectId]);
 
   const renderTasks = useCallback(() => (
     <TasksScreen
       tasks={data.tasks}
       subjects={data.subjects}
       initialSelectedTaskId={activeTaskId}
+      initialSelectedSubjectId={filterTasksSubjectId}
       onToggle={handleToggleTask}
       onAddTask={handleAddTask}
+      onUpdateTask={handleUpdateTask}
       onDeleteTask={handleDeleteTask}
       onOpenSourceUrl={handleOpenSourceUrl}
       onRefresh={session ? handleManualSync : undefined}
       isRefreshing={isSyncing}
     />
-  ), [data.tasks, data.subjects, activeTaskId, handleToggleTask, handleAddTask, handleDeleteTask, handleOpenSourceUrl, session, handleManualSync, isSyncing]);
+  ), [data.tasks, data.subjects, activeTaskId, filterTasksSubjectId, handleToggleTask, handleAddTask, handleUpdateTask, handleDeleteTask, handleOpenSourceUrl, session, handleManualSync, isSyncing]);
 
   const renderExams = useCallback(() => (
     <ExamScreen
@@ -490,20 +578,40 @@ export default function App() {
       onSetDate={(examDate) => update({ ...dataRef.current, examDate })}
       onUpdateExams={(exams) => update({ ...dataRef.current, exams })}
       onOpenSourceUrl={handleOpenSourceUrl}
+      onRefresh={session ? handleManualSync : undefined}
+      isRefreshing={isSyncing}
+      accessToken={session?.idToken}
+      uuIdentity={session?.uuIdentity}
     />
-  ), [data.examDate, data.exams, data.subjects, activeExamId, handleOpenSourceUrl]);
+  ), [data.examDate, data.exams, data.subjects, activeExamId, handleOpenSourceUrl, session, handleManualSync, isSyncing]);
 
-  const isDark = scheme === 'dark';
+  const isDark =
+    themeMode === 'dark' ? true : themeMode === 'light' ? false : scheme === 'dark';
+  useWebGlobalStyles(isDark);
+
+  const themeContextValue = useMemo(
+    () => ({
+      mode: themeMode,
+      setMode: setThemeMode,
+      cycleMode: cycleThemeMode,
+    }),
+    [themeMode, setThemeMode, cycleThemeMode]
+  );
+
+  const activeTasksCount = useMemo(
+    () => data.tasks.filter((t) => !t.isCompleted).length,
+    [data.tasks]
+  );
 
   const navigationTheme = useMemo(
     () => ({
       ...(isDark ? DarkTheme : DefaultTheme),
       colors: {
         ...(isDark ? DarkTheme.colors : DefaultTheme.colors),
-        background: isDark ? '#090D16' : '#F8FAFC',
-        card: isDark ? '#111827' : '#FFFFFF',
-        text: isDark ? '#FFFFFF' : '#0F172A',
-        border: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)',
+        background: isDark ? '#080C14' : '#F8FAFC',
+        card: isDark ? '#0F172A' : '#FFFFFF',
+        text: isDark ? '#F8FAFC' : '#0F172A',
+        border: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.07)',
         primary: isDark ? '#38BDF8' : '#2563EB',
       },
     }),
@@ -544,55 +652,90 @@ export default function App() {
   }
 
   return (
-    <SafeAreaProvider>
-      <StatusBar style={isDark ? 'light' : 'dark'} />
-      <NavigationContainer ref={navigationRef} theme={navigationTheme}>
-        <Tab.Navigator
-          tabBar={(props) => <AdaptiveTabBar {...props} />}
-          screenOptions={{
-            headerShown: false,
-            freezeOnBlur: true,
+    <ThemeModeContext.Provider value={themeContextValue}>
+      <SafeAreaProvider>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <NavigationContainer ref={navigationRef} theme={navigationTheme}>
+          <Tab.Navigator
+            tabBar={(props) => (
+              <AdaptiveTabBar
+                {...props}
+                connected={connected}
+                isSyncing={isSyncing}
+                studentName={data.studentName}
+                activeTasksCount={activeTasksCount}
+                onOpenSearch={handleOpenSearch}
+              />
+            )}
+            screenOptions={{
+              headerShown: false,
+              freezeOnBlur: true,
+            }}
+          >
+            <Tab.Screen name="Přehled" children={renderDashboard} />
+            <Tab.Screen name="Rozvrh" children={renderSchedule} />
+            <Tab.Screen name="Učebnice" children={renderTextbooks} />
+            <Tab.Screen name="Úkoly" children={renderTasks} />
+            <Tab.Screen name="Zkouška" children={renderExams} />
+          </Tab.Navigator>
+        </NavigationContainer>
+
+        {/* Globální rychlé vyhledávání a paleta příkazů (Cmd+K / Ctrl+K) */}
+        <CommandPaletteModal
+          visible={showCommandPalette}
+          onClose={() => setShowCommandPalette(false)}
+          data={data}
+          onNavigateToTab={(tabName) => navigationRef.current?.navigate(tabName)}
+          onSelectTask={(taskId) => setActiveTaskId(taskId)}
+          onSelectExam={(examId) => setActiveExamId(examId)}
+          onSync={session ? handleManualSync : undefined}
+          onLoadDemo={!connected ? handleLoadDemoData : undefined}
+        />
+
+        {/* In-app prohlížeč pro zadání zkoušek a úkolů se sdílenou persistentní session */}
+        <SchoolPortalModal
+          visible={Boolean(portalTarget)}
+          url={portalTarget?.url ?? null}
+          title={portalTarget?.title}
+          idToken={session?.idToken}
+          onDetectedBookUrls={(urls) => {
+            if (urls.length > 0) {
+              bookKitService
+                .batchImportBooks(
+                  urls,
+                  session?.idToken,
+                  session?.uuIdentity ?? 'default',
+                  dataRef.current.subjects
+                )
+                .catch(() => undefined);
+            }
           }}
-        >
-          <Tab.Screen name="Přehled" children={renderDashboard} />
-          <Tab.Screen name="Rozvrh" children={renderSchedule} />
-          <Tab.Screen name="Učebnice" children={renderTextbooks} />
-          <Tab.Screen name="Úkoly" children={renderTasks} />
-          <Tab.Screen name="Zkouška" children={renderExams} />
-        </Tab.Navigator>
-      </NavigationContainer>
+          onClose={() => {
+            setPortalTarget(null);
+            // Po zavření detailu úkolu na webu Unicornu automaticky zkontrolujeme a synchronizujeme změny
+            if (session) {
+              syncWithPlus4UDiary(session, false).catch(() => undefined);
+            }
+          }}
+        />
 
-      {/* In-app prohlížeč pro zadání zkoušek a úkolů se sdílenou persistentní session */}
-      <SchoolPortalModal
-        visible={Boolean(portalTarget)}
-        url={portalTarget?.url ?? null}
-        title={portalTarget?.title}
-        idToken={session?.idToken}
-        onClose={() => {
-          setPortalTarget(null);
-          // Po zavření detailu úkolu na webu Unicornu automaticky zkontrolujeme a synchronizujeme změny
-          if (session) {
-            syncWithPlus4UDiary(session, false).catch(() => undefined);
-          }
-        }}
-      />
+        {/* Reálné přihlašovací okno Plus4U */}
+        <Plus4ULoginModal
+          visible={showLoginModal}
+          onSuccess={handleLoginSuccess}
+          onError={(err) => {
+            setShowLoginModal(false);
+            Alert.alert('Chyba přihlášení', err);
+          }}
+          onClose={() => setShowLoginModal(false)}
+        />
 
-      {/* Reálné přihlašovací okno Plus4U */}
-      <Plus4ULoginModal
-        visible={showLoginModal}
-        onSuccess={handleLoginSuccess}
-        onError={(err) => {
-          setShowLoginModal(false);
-          Alert.alert('Chyba přihlášení', err);
-        }}
-        onClose={() => setShowLoginModal(false)}
-      />
-
-      {/* Plynulé animované oznámení o dokončení synchronizace Plus4U */}
-      <SyncSuccessToast
-        payload={syncToast}
-        onDismiss={() => setSyncToast(null)}
-      />
-    </SafeAreaProvider>
+        {/* Plynulé animované oznámení o dokončení synchronizace Plus4U */}
+        <SyncSuccessToast
+          payload={syncToast}
+          onDismiss={() => setSyncToast(null)}
+        />
+      </SafeAreaProvider>
+    </ThemeModeContext.Provider>
   );
 }
