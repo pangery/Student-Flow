@@ -78,12 +78,22 @@ function startLocalStaticServer(distDir) {
       }
     });
 
-    server.listen(0, '127.0.0.1', () => {
+    const PREFERRED_LOCAL_PORT = 45821;
+    server.once('error', (err) => {
+      if (err.code === 'EADDRINUSE') {
+        server.listen(0, '127.0.0.1', () => {
+          const port = server.address().port;
+          resolve({ port, server });
+        });
+      } else {
+        reject(err);
+      }
+    });
+
+    server.listen(PREFERRED_LOCAL_PORT, '127.0.0.1', () => {
       const port = server.address().port;
       resolve({ port, server });
     });
-
-    server.on('error', reject);
   });
 }
 
@@ -150,16 +160,20 @@ function startOAuthCallbackServer() {
 
 async function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 820,
-    minWidth: 840,
-    minHeight: 600,
+    width: 1280,
+    height: 860,
+    minWidth: 900,
+    minHeight: 640,
     title: 'StudentFlow',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    backgroundColor: '#0F172A',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 18, y: 18 } : undefined,
+    vibrancy: process.platform === 'darwin' ? 'under-window' : undefined,
+    visualEffectState: process.platform === 'darwin' ? 'active' : undefined,
+    backgroundColor: '#070B14',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      partition: 'persist:studentflow',
       nodeIntegration: false,
       contextIsolation: true,
       webSecurity: false,
@@ -237,21 +251,21 @@ function createMenu() {
   const template = [
     ...(isMac
       ? [
-          {
-            label: app.name,
-            submenu: [
-              { role: 'about' },
-              { type: 'separator' },
-              { role: 'services' },
-              { type: 'separator' },
-              { role: 'hide' },
-              { role: 'hideOthers' },
-              { role: 'unhide' },
-              { type: 'separator' },
-              { role: 'quit' },
-            ],
-          },
-        ]
+        {
+          label: app.name,
+          submenu: [
+            { role: 'about' },
+            { type: 'separator' },
+            { role: 'services' },
+            { type: 'separator' },
+            { role: 'hide' },
+            { role: 'hideOthers' },
+            { role: 'unhide' },
+            { type: 'separator' },
+            { role: 'quit' },
+          ],
+        },
+      ]
       : []),
     {
       label: 'Soubor',
@@ -290,9 +304,9 @@ function createMenu() {
         { role: 'zoom', label: 'Maximalizovat' },
         ...(isMac
           ? [
-              { type: 'separator' },
-              { role: 'front', label: 'Přenést do popředí' },
-            ]
+            { type: 'separator' },
+            { role: 'front', label: 'Přenést do popředí' },
+          ]
           : []),
       ],
     },

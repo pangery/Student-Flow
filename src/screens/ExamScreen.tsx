@@ -21,6 +21,7 @@ import {
   cancelExamSlotBooking,
   getAvailableExamSlots,
 } from '../services/bookingEngine';
+import { BOOKING_ENGINE_BASE_URI } from '../services/plus4uConfig';
 import { scheduleExamReminder } from '../services/notifications';
 import { cleanSubjectName, isRealExamOrTest, schoolStateLabel } from '../services/schoolDisplay';
 import { getSemesterForDate, isDateInCurrentSemester } from '../services/semester';
@@ -804,7 +805,7 @@ export function ExamScreen({
                     ? 'Zkus vybrat jiný předmět nebo klikni na „Všechny zkoušky“.'
                     : 'Nové termíny vypisují vyučující v průběhu semestru v uuBookingEngine.'}
                 </Text>
-                {Boolean(selectedSubjectId) && (
+                {Boolean(selectedSubjectId) ? (
                   <Pressable
                     onPress={() => setSelectedSubjectId(null)}
                     style={[
@@ -821,7 +822,30 @@ export function ExamScreen({
                       Zobrazit všechny termíny
                     </Text>
                   </Pressable>
-                )}
+                ) : Boolean(BOOKING_ENGINE_BASE_URI) ? (
+                  <Pressable
+                    onPress={() => {
+                      if (onOpenSourceUrl) {
+                        onOpenSourceUrl(BOOKING_ENGINE_BASE_URI, 'uuBookingEngine – Termíny zkoušek');
+                      } else {
+                        Linking.openURL(BOOKING_ENGINE_BASE_URI).catch(() => undefined);
+                      }
+                    }}
+                    style={[
+                      styles.clearFilterBtn,
+                      { backgroundColor: isDark ? '#2563EB' : '#1D4ED8' },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.clearFilterBtnText,
+                        { color: '#FFFFFF' },
+                      ]}
+                    >
+                      Otevřít uuBookingEngine
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             ) : (
               filteredSlots.map((slot) => {
