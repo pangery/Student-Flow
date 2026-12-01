@@ -142,7 +142,7 @@ export async function fetchAvailableExamSlotsFromApi(
     return [];
   }
 
-  const commands = ['slot/list', 'bookingSlot/list', 'term/list'];
+  const commands = ['timeslot/list', 'slot/list', 'bookingSlot/list', 'term/list'];
   for (const cmd of commands) {
     try {
       const result = await callUuCmd<BookingListResult>(baseUri, cmd, {
@@ -439,25 +439,25 @@ export async function cancelExamSlotBooking(
 }
 
 /**
- * Načte rezervované termíny ústních zkoušek studenta z aplikace uuBookingEngine.
- * Pokud není BOOKING_ENGINE_BASE_URI nakonfigurováno, vrátí bezpečně prázdné pole.
+ * Načte rezervované termíny ústních zkoušek studenta z aplikace uuBookingEngine
+ * přes oficiální uuCommand `order/listMyOrders?loadTimeslots=true&pageInfo.pageSize=1000`.
  */
 export async function fetchStudentOralExams(
   token: string,
-  uuIdentity: string,
+  _uuIdentity: string,
   baseUri = BOOKING_ENGINE_BASE_URI
 ): Promise<ExamItem[]> {
-  if (!baseUri || !baseUri.trim()) {
+  if (!baseUri || !baseUri.trim() || !token) {
     return [];
   }
 
   try {
-    const result = await callUuCmd<BookingListResult>(baseUri, 'booking/list', {
+    const result = await callUuCmd<BookingListResult>(baseUri, 'order/listMyOrders', {
       token,
       method: 'GET',
       dtoIn: {
-        studentUuIdentity: uuIdentity,
-        pageInfo: { pageIndex: 0, pageSize: 100 },
+        loadTimeslots: true,
+        pageInfo: { pageIndex: 0, pageSize: 1000 },
       },
     });
 
@@ -465,27 +465,67 @@ export async function fetchStudentOralExams(
     const exams: ExamItem[] = [];
 
     for (const item of items) {
-      if (!item || !item.oid) continue;
+      if (!item) continue;
+      const orderId = String(item.id || item.oid || '');
+      if (!orderId) continue;
 
-      const examDate = item.startTime || item.date || item.toTs || '';
+      // Přeskočit zrušené / stornované objednávky
+      const rawState = String(item.state || '').toLowerCase();
+      if (rawState === 'cancelled' || rawState === 'canceled' || rawState === 'rejected' || rawState === 'storno') {
+        continue;
+      }
+
+      // V uuBookingEngine může být termín v `timeslot`, `timeslotList[0]` nebo přímo na položce
+      const ts = item.timeslot || (Array.isArray(item.timeslotList) ? item.timeslotList[0] : undefined) || {};
+      const product = item.product || item.offer || {};
+
+      const examDate =
+        ts.startTime ||
+        ts.from ||
+        ts.date ||
+        item.startTime ||
+        item.date ||
+        item.toTs ||
+        '';
       if (examDate && !isDateInCurrentSemester(examDate)) continue;
 
-      const location = item.location || item.room || (item.onlineUrl ? 'Online (Teams)' : 'Učebna neuvedena');
-      const teacher = item.teacher || item.examiner ? `Zkoušející: ${item.teacher || item.examiner}` : '';
-      const notes = [item.desc, teacher].filter(Boolean).join('\n');
+      const rawTitle =
+        item.name ||
+        ts.name ||
+        product.name ||
+        item.productName ||
+        'Ústní zkouška';
+      const rawSubject =
+        item.subjectName ||
+        product.subjectName ||
+        product.name ||
+        item.productName ||
+        rawTitle;
+      const subjectName = cleanSubjectName(rawSubject);
+
+      const location =
+        ts.location ||
+        ts.room ||
+        ts.place ||
+        item.location ||
+        item.room ||
+        (ts.onlineUrl || item.onlineUrl ? 'Online – MS Teams' : undefined);
+      const examinerName = ts.examiner || ts.teacher || item.teacher || item.examiner;
+      const teacher = examinerName ? `Zkoušející: ${examinerName}` : '';
+      const notes = [ts.desc || item.desc || product.desc, teacher].filter(Boolean).join('\n') || undefined;
 
       exams.push({
-        id: `study_oral_exam_${item.oid}`,
-        title: item.name || 'Ústní zkouška',
-        subjectId: item.studyGroupOid,
-        subjectName: item.subjectName || 'Předmět neuveden',
+        id: `study_oral_exam_${orderId}`,
+        title: rawTitle,
+        subjectId: item.studyGroupOid || product.id || item.productId || subjectName.toLowerCase(),
+        subjectName,
         date: examDate,
         location,
         notes,
         source: 'unicorn',
-        sourceUrl: `${baseUri.replace(/\/?$/, '/')}bookingDetail?oid=${encodeURIComponent(item.oid)}`,
+        sourceUrl: `${baseUri.replace(/\/?$/, '/')}orderDetail?id=${encodeURIComponent(orderId)}`,
         sourceState: item.state || 'booked',
-        isCompleted: item.state === 'completed' || item.state === 'passed',
+        isCompleted: rawState === 'completed' || rawState === 'passed' || rawState === 'closed',
         examType: 'oral',
       });
     }

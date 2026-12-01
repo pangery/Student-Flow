@@ -32,4 +32,6 @@ export const STUDY_ENGINE_BASE_URI = process.env.EXPO_PUBLIC_STUDY_ENGINE_BASE_U
   'https://uuapp.plus4u.net/uu-studyengine-maing01/c91f31522347bb551f6d3ba548fc81d2/';
 
 /** School booking workspace for oral exams and reservation slots (uuBookingEngine). */
-export const BOOKING_ENGINE_BASE_URI = process.env.EXPO_PUBLIC_BOOKING_ENGINE_BASE_URI || '';
+export const BOOKING_ENGINE_BASE_URI =
+  process.env.EXPO_PUBLIC_BOOKING_ENGINE_BASE_URI ||
+  'https://uuapp.plus4u.net/uu-bookingengine-maing01/e81bb5121bd24c7394cff6a0907aff2b/';
