@@ -131,63 +131,139 @@ export const INITIAL_AVAILABLE_SLOTS: AvailableExamSlot[] = [
 ];
 
 /**
- * Načte reálné vypsané termíny k přihlášení přímo z Plus4U uuBookingEngine API.
+ * Načte reálné vypsané termíny k přihlášení přímo z Plus4U uuBookingEngine API
+ * přes oficiální uuCommand `offer/timeslot/list`.
  */
 export async function fetchAvailableExamSlotsFromApi(
   token: string,
-  uuIdentity: string,
+  _uuIdentity: string,
+  enrolledSubjects: Subject[] = [],
   baseUri = BOOKING_ENGINE_BASE_URI
 ): Promise<AvailableExamSlot[]> {
   if (!baseUri || !baseUri.trim() || !token) {
     return [];
   }
 
-  const commands = ['timeslot/list', 'slot/list', 'bookingSlot/list', 'term/list'];
-  for (const cmd of commands) {
-    try {
-      const result = await callUuCmd<BookingListResult>(baseUri, cmd, {
-        token,
-        method: 'GET',
-        dtoIn: {
-          studentUuIdentity: uuIdentity,
-          pageInfo: { pageIndex: 0, pageSize: 200 },
-        },
-      });
-      const items = result?.itemList;
-      if (!Array.isArray(items) || items.length === 0) continue;
+  // 1. Pokusit se najít ID produktů (předmětů) v uuBookingEngine pro zapsané předměty studenta
+  const matchedProductIds: string[] = [];
+  const productNameById = new Map<string, string>();
+  const studentSubjectNorms = new Set(
+    enrolledSubjects.map((s) => cleanSubjectName(s.name).toLowerCase()).filter(Boolean)
+  );
 
-      const mapped: AvailableExamSlot[] = [];
-      for (const item of items) {
-        if (!item || !item.oid) continue;
-        const examDate = item.startTime || item.date || item.toTs || '';
-        if (examDate && !isDateInCurrentSemester(examDate)) continue;
-
-        const subjectName = cleanSubjectName(item.subjectName || item.courseName || item.name || 'Předmět');
-        const capacity = typeof item.capacity === 'number' ? item.capacity : (typeof item.maxCapacity === 'number' ? item.maxCapacity : 30);
-        const enrolledCount = typeof item.enrolledCount === 'number' ? item.enrolledCount : (typeof item.occupiedCapacity === 'number' ? item.occupiedCapacity : 0);
-
-        mapped.push({
-          id: String(item.oid),
-          subjectId: item.studyGroupOid || item.subjectOid || subjectName.toLowerCase(),
-          subjectName,
-          code: item.code || item.subjectCode || '',
-          title: item.name || 'Zkouškový termín',
-          date: examDate,
-          location: item.location || item.room || (item.onlineUrl ? 'Online – MS Teams' : 'Učebna neuvedena'),
-          examiner: item.examiner || item.teacher || 'Zkoušející neuveden',
-          capacity,
-          enrolledCount,
-          isEnrolled: Boolean(item.isEnrolled || item.state === 'booked' || item.state === 'enrolled'),
-          examType: /písem|test/i.test(item.name || '') ? 'test' : 'oral',
-          notes: item.desc,
-        });
+  try {
+    const prodRes = await callUuCmd<BookingListResult>(baseUri, 'product/list', {
+      token,
+      method: 'GET',
+      dtoIn: { pageInfo: { pageIndex: 0, pageSize: 500 } },
+    });
+    for (const p of prodRes?.itemList ?? []) {
+      const pid = String(p?.id || p?.oid || '');
+      const pname = cleanSubjectName(p?.name || p?.title || '');
+      if (!pid) continue;
+      if (pname) productNameById.set(pid, pname);
+      if (studentSubjectNorms.size === 0 || studentSubjectNorms.has(pname.toLowerCase())) {
+        matchedProductIds.push(pid);
       }
-      if (mapped.length > 0) return mapped;
-    } catch {
-      // Zkusí další variantu uuCommandu
     }
+  } catch {
+    // product/list nemusí být přístupný pro studentskou roli; pokračujeme přímo na offer/timeslot/list
   }
-  return [];
+
+  // 2. Zavolat oficiální `offer/timeslot/list`
+  const dtoInBase: Record<string, any> = {
+    includeOfferData: true,
+    pageInfo: { pageIndex: 0, pageSize: 500 },
+  };
+  if (matchedProductIds.length > 0) {
+    dtoInBase.productList = matchedProductIds.slice(0, 50);
+  }
+
+  try {
+    const result = await callUuCmd<BookingListResult>(baseUri, 'offer/timeslot/list', {
+      token,
+      method: 'GET',
+      dtoIn: dtoInBase,
+    });
+    const items = result?.itemList;
+    if (!Array.isArray(items) || items.length === 0) return [];
+
+    const mapped: AvailableExamSlot[] = [];
+    for (const item of items) {
+      if (!item) continue;
+      const slotId = String(item.id || item.oid || '');
+      if (!slotId) continue;
+
+      const examDate = item.startTime || item.from || item.date || item.toTs || '';
+      if (examDate && !isDateInCurrentSemester(examDate)) continue;
+
+      const offer = item.offer || item.offerData || {};
+      const productId = String(item.product || item.productId || offer.product || '');
+      const rawSubject =
+        productNameById.get(productId) ||
+        offer.name ||
+        item.subjectName ||
+        item.courseName ||
+        item.productName ||
+        item.name ||
+        'Předmět';
+      const subjectName = cleanSubjectName(rawSubject);
+
+      // Pokud máme předměty studenta a nefiltrovali jsme přes productList, vyfiltrujeme lokálně
+      if (
+        matchedProductIds.length === 0 &&
+        studentSubjectNorms.size > 0 &&
+        !studentSubjectNorms.has(subjectName.toLowerCase())
+      ) {
+        continue;
+      }
+
+      const capacity =
+        typeof item.capacity === 'number'
+          ? item.capacity
+          : typeof item.maxCapacity === 'number'
+          ? item.maxCapacity
+          : typeof item.quantity === 'number'
+          ? item.quantity
+          : 30;
+      const freeCap =
+        typeof item.availableCapacity === 'number'
+          ? item.availableCapacity
+          : typeof item.remainingCapacity === 'number'
+          ? item.remainingCapacity
+          : undefined;
+      const enrolledCount =
+        typeof item.enrolledCount === 'number'
+          ? item.enrolledCount
+          : typeof item.occupiedCapacity === 'number'
+          ? item.occupiedCapacity
+          : typeof freeCap === 'number'
+          ? Math.max(0, capacity - freeCap)
+          : 0;
+
+      const title = item.name || offer.name || 'Zkouškový termín';
+
+      mapped.push({
+        id: slotId,
+        subjectId: productId || item.studyGroupOid || subjectName.toLowerCase(),
+        subjectName,
+        code: item.code || offer.code || '',
+        title,
+        date: examDate,
+        location: item.location || item.room || item.place || (item.onlineUrl ? 'Online – MS Teams' : 'Učebna neuvedena'),
+        examiner: item.examiner || item.teacher || offer.examiner || 'Zkoušející neuveden',
+        capacity,
+        enrolledCount,
+        isEnrolled: Boolean(item.isEnrolled || item.state === 'booked' || item.state === 'enrolled'),
+        examType: /písem|test/i.test(title) ? 'test' : 'oral',
+        notes: item.desc || offer.desc,
+      });
+    }
+    return mapped;
+  } catch (error) {
+    console.warn('Nepodařilo se načíst vypsané termíny z uuBookingEngine (offer/timeslot/list):', error);
+    return [];
+  }
 }
 
 /**
@@ -203,7 +279,7 @@ export async function getAvailableExamSlots(
 ): Promise<AvailableExamSlot[]> {
   try {
     if (token && uuIdentity && BOOKING_ENGINE_BASE_URI) {
-      const liveSlots = await fetchAvailableExamSlotsFromApi(token, uuIdentity);
+      const liveSlots = await fetchAvailableExamSlotsFromApi(token, uuIdentity, enrolledSubjects);
       if (liveSlots.length > 0) {
         const synced = liveSlots.map((slot) => ({
           ...slot,
