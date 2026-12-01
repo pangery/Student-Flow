@@ -24,7 +24,7 @@ import {
 import { scheduleExamReminder } from '../services/notifications';
 import { cleanSubjectName, isRealExamOrTest, schoolStateLabel } from '../services/schoolDisplay';
 import { getSemesterForDate, isDateInCurrentSemester } from '../services/semester';
-import { isIOS } from '../theme/platform';
+import { isIOS, useResponsiveLayout } from '../theme/platform';
 import { getSubjectThemes, radius, spacing, useAppTheme } from '../theme/theme';
 import type { ExamChecklistItem, ExamItem, Subject } from '../types/models';
 
@@ -36,6 +36,8 @@ type Props = {
   onSetDate: (value?: string) => void;
   onUpdateExams?: (exams: ExamItem[]) => void;
   onOpenSourceUrl?: (url: string, title?: string) => void;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
 };
 
 export function ExamScreen({
@@ -46,6 +48,8 @@ export function ExamScreen({
   onSetDate,
   onUpdateExams,
   onOpenSourceUrl,
+  onRefresh,
+  isRefreshing = false,
 }: Props) {
   const subjectChoices = useMemo(
     () => Array.from(new Map(subjects.map((s) => [cleanSubjectName(s.name).toLowerCase(), s])).values()),
@@ -55,8 +59,7 @@ export function ExamScreen({
   const theme = useAppTheme();
   const isDark = theme.isDark;
   const dynamicThemes = getSubjectThemes(isDark);
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 1024;
+  const { isTwoColumn: isDesktop } = useResponsiveLayout();
 
   const currentSemester = useMemo(() => getSemesterForDate(), []);
   const [semesterScope, setSemesterScope] = useState<'current' | 'all'>('current');
@@ -91,8 +94,9 @@ export function ExamScreen({
       const canonicalName = cleanSubjectName(ex.subjectName || 'Ostatní');
       const normKey = canonicalName.toLowerCase();
       const existing = map.get(normKey);
+      const inc = viewMode === 'registered' ? 1 : 0;
       if (existing) {
-        existing.count += 1;
+        existing.count += inc;
         if (ex.subjectId) existing.matchedSubjectIds.add(ex.subjectId);
         if (ex.subjectName) existing.matchedSubjectIds.add(ex.subjectName);
       } else {
@@ -102,7 +106,7 @@ export function ExamScreen({
         map.set(normKey, {
           id: normKey,
           name: canonicalName,
-          count: 1,
+          count: inc,
           matchedSubjectIds: ids,
         });
       }
@@ -112,7 +116,9 @@ export function ExamScreen({
       const canonicalName = cleanSubjectName(slot.subjectName || 'Ostatní');
       const normKey = canonicalName.toLowerCase();
       const existing = map.get(normKey);
+      const inc = viewMode === 'booking' ? 1 : 0;
       if (existing) {
+        existing.count += inc;
         if (slot.subjectId) existing.matchedSubjectIds.add(slot.subjectId);
         if (slot.subjectName) existing.matchedSubjectIds.add(slot.subjectName);
       } else {
@@ -122,7 +128,7 @@ export function ExamScreen({
         map.set(normKey, {
           id: normKey,
           name: canonicalName,
-          count: 0,
+          count: inc,
           matchedSubjectIds: ids,
         });
       }
@@ -149,7 +155,7 @@ export function ExamScreen({
     }
 
     return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [realExamsInScope, availableSlots, subjects]);
+  }, [realExamsInScope, availableSlots, subjects, viewMode]);
 
   // Filtrování podle aktuálního semestru a vybraného předmětu
   const scopedExams = useMemo(() => {
@@ -216,7 +222,7 @@ export function ExamScreen({
   const handleEnroll = async (slot: AvailableExamSlot) => {
     setBookingLoadingId(slot.id);
     try {
-      const result = await bookExamSlot(slot.id, allExams);
+      const result = await bookExamSlot(slot.id, allExams, undefined, slot);
       updateExamsList(result.updatedExams);
       setAvailableSlots(result.updatedSlots);
       setSelectedExamId(result.newExam.id);
@@ -454,7 +460,7 @@ export function ExamScreen({
     : undefined;
 
   return (
-    <Screen>
+    <Screen onRefresh={onRefresh} refreshing={isRefreshing}>
       {/* 1. Header Row */}
       <View style={styles.headerRow}>
         <View style={styles.headerGroup}>
@@ -485,106 +491,109 @@ export function ExamScreen({
         </Pressable>
       </View>
 
-      {/* Mode Switcher: Moje zkoušky vs Zápis na zkoušky */}
-      <View style={styles.modeSwitcherContainer}>
-        <Pressable
-          accessibilityRole="tab"
-          accessibilityState={{ selected: viewMode === 'registered' }}
-          onPress={() => setViewMode('registered')}
+      {/* Mode Switcher & Semester Scope Toolbar */}
+      <View style={styles.modeToolbarRow}>
+        <View
           style={[
-            styles.modeSwitchBtn,
-            viewMode === 'registered'
-              ? {
-                  backgroundColor: isDark ? '#2563EB' : '#0F172A',
-                  borderColor: isDark ? '#38BDF8' : '#0F172A',
-                }
-              : {
-                  backgroundColor: theme.surface,
-                  borderColor: theme.border,
-                },
+            styles.modeSegmentedGroup,
+            {
+              backgroundColor: theme.surface,
+              borderColor: theme.border,
+            },
           ]}
         >
-          <Ionicons
-            name="calendar"
-            size={14}
-            color={viewMode === 'registered' ? '#FFFFFF' : theme.secondary}
-          />
-          <Text
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: viewMode === 'registered' }}
+            onPress={() => setViewMode('registered')}
             style={[
-              styles.modeSwitchBtnText,
-              {
-                color: viewMode === 'registered' ? '#FFFFFF' : theme.secondary,
-                fontWeight: viewMode === 'registered' ? '700' : '500',
+              styles.modeSegmentBtn,
+              viewMode === 'registered' && {
+                backgroundColor: isDark ? '#2563EB' : '#0F172A',
               },
             ]}
           >
-            Moje zkoušky ({scopedExams.length})
-          </Text>
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="tab"
-          accessibilityState={{ selected: viewMode === 'booking' }}
-          onPress={() => setViewMode('booking')}
-          style={[
-            styles.modeSwitchBtn,
-            viewMode === 'booking'
-              ? {
-                  backgroundColor: isDark ? '#2563EB' : '#0F172A',
-                  borderColor: isDark ? '#38BDF8' : '#0F172A',
-                }
-              : {
-                  backgroundColor: theme.surface,
-                  borderColor: isDark ? 'rgba(56,189,248,0.4)' : '#BFDBFE',
-                },
-          ]}
-        >
-          <Ionicons
-            name="sparkles"
-            size={14}
-            color={viewMode === 'booking' ? '#FFFFFF' : isDark ? '#38BDF8' : '#2563EB'}
-          />
-          <Text
-            style={[
-              styles.modeSwitchBtnText,
-              {
-                color: viewMode === 'booking' ? '#FFFFFF' : isDark ? '#38BDF8' : '#2563EB',
-                fontWeight: '700',
-              },
-            ]}
-          >
-            Zápis na zkoušky
-          </Text>
-          <View
-            style={[
-              styles.modeBadge,
-              {
-                backgroundColor:
-                  viewMode === 'booking'
-                    ? 'rgba(255,255,255,0.25)'
-                    : isDark
-                    ? 'rgba(56,189,248,0.2)'
-                    : '#DBEAFE',
-              },
-            ]}
-          >
+            <Ionicons
+              name="calendar-outline"
+              size={13}
+              color={viewMode === 'registered' ? '#FFFFFF' : theme.secondary}
+            />
             <Text
               style={[
-                styles.modeBadgeText,
+                styles.modeSegmentBtnText,
                 {
-                  color:
-                    viewMode === 'booking'
-                      ? '#FFFFFF'
-                      : isDark
-                      ? '#38BDF8'
-                      : '#2563EB',
+                  color: viewMode === 'registered' ? '#FFFFFF' : theme.secondary,
                 },
               ]}
             >
-              uuBooking
+              Moje zkoušky ({scopedExams.length})
             </Text>
-          </View>
-        </Pressable>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: viewMode === 'booking' }}
+            onPress={() => setViewMode('booking')}
+            style={[
+              styles.modeSegmentBtn,
+              viewMode === 'booking' && {
+                backgroundColor: isDark ? '#2563EB' : '#0F172A',
+              },
+            ]}
+          >
+            <Ionicons
+              name="sparkles-outline"
+              size={13}
+              color={viewMode === 'booking' ? '#FFFFFF' : isDark ? '#38BDF8' : '#2563EB'}
+            />
+            <Text
+              style={[
+                styles.modeSegmentBtnText,
+                {
+                  color: viewMode === 'booking' ? '#FFFFFF' : isDark ? '#38BDF8' : '#2563EB',
+                },
+              ]}
+            >
+              Zápis termínů ({availableSlots.length})
+            </Text>
+          </Pressable>
+        </View>
+
+        {viewMode === 'registered' && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: semesterScope === 'all' }}
+            onPress={() => setSemesterScope(semesterScope === 'current' ? 'all' : 'current')}
+            style={[
+              styles.scopeToggleChip,
+              semesterScope === 'all'
+                ? {
+                    backgroundColor: isDark ? 'rgba(56,189,248,0.14)' : '#EFF6FF',
+                    borderColor: isDark ? '#38BDF8' : '#2563EB',
+                  }
+                : {
+                    backgroundColor: theme.surface,
+                    borderColor: theme.border,
+                  },
+            ]}
+          >
+            <Ionicons
+              name={semesterScope === 'current' ? 'school-outline' : 'archive-outline'}
+              size={13}
+              color={semesterScope === 'all' ? (isDark ? '#38BDF8' : '#2563EB') : theme.secondary}
+            />
+            <Text
+              style={[
+                styles.scopeToggleText,
+                {
+                  color: semesterScope === 'all' ? (isDark ? '#38BDF8' : '#2563EB') : theme.secondary,
+                },
+              ]}
+            >
+              {semesterScope === 'current' ? currentSemester.code : `Archiv (${allExams.length})`}
+            </Text>
+          </Pressable>
+        )}
       </View>
 
       {/* Horizontální lišta pro filtrování zkoušek podle předmětu */}
@@ -728,23 +737,42 @@ export function ExamScreen({
 
       {viewMode === 'booking' ? (
         <View style={styles.bookingContainer}>
-          <LinearGradient
-            colors={isDark ? ['#0B172B', '#0F254B'] : ['#EFF6FF', '#DBEAFE']}
-            style={styles.bookingHeroBanner}
+          <View
+            style={[
+              styles.bookingHeroBanner,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+              },
+            ]}
           >
             <View style={styles.bookingHeroHeader}>
-              <View style={styles.bookingHeroBadge}>
-                <Ionicons name="sparkles" size={13} color="#2563EB" />
-                <Text style={styles.bookingHeroBadgeText}>uuBookingEngine · Online zápis termínů</Text>
+              <View
+                style={[
+                  styles.bookingHeroBadge,
+                  {
+                    backgroundColor: isDark ? 'rgba(56,189,248,0.14)' : '#EFF6FF',
+                  },
+                ]}
+              >
+                <Ionicons name="sparkles" size={12} color={isDark ? '#38BDF8' : '#2563EB'} />
+                <Text
+                  style={[
+                    styles.bookingHeroBadgeText,
+                    { color: isDark ? '#38BDF8' : '#2563EB' },
+                  ]}
+                >
+                  uuBookingEngine · Online zápis
+                </Text>
               </View>
               <Text style={[styles.bookingHeroTitle, { color: theme.text }]}>
                 Vypsané zkouškové termíny
               </Text>
               <Text style={[styles.bookingHeroSub, { color: theme.secondary }]}>
-                Zde se můžeš přímo zapsat na řádné i opravné termíny předmětů. Po zápisu se termín automaticky uloží do tvého harmonogramu a nastaví se 24h připomínka.
+                Přímý zápis na řádné i opravné termíny s automatickým uložením do harmonogramu.
               </Text>
             </View>
-          </LinearGradient>
+          </View>
 
           <View style={styles.slotsList}>
             {filteredSlots.length === 0 ? (
@@ -971,91 +999,7 @@ export function ExamScreen({
         </View>
       ) : (
         <>
-          {/* 2. Semester Filter Scope Bar */}
-          <View style={styles.semesterBarRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: semesterScope === 'current' }}
-          onPress={() => setSemesterScope('current')}
-          style={[
-            styles.semesterChip,
-            semesterScope === 'current'
-              ? {
-                  backgroundColor: isDark ? 'rgba(56,189,248,0.14)' : '#EFF6FF',
-                  borderColor: isDark ? '#38BDF8' : '#2563EB',
-                }
-              : {
-                  backgroundColor: theme.surface,
-                  borderColor: theme.border,
-                },
-          ]}
-        >
-          <Ionicons
-            name="school-outline"
-            size={13}
-            color={
-              semesterScope === 'current'
-                ? isDark
-                  ? '#38BDF8'
-                  : '#2563EB'
-                : theme.secondary
-            }
-          />
-          <Text
-            style={[
-              styles.semesterChipText,
-              {
-                color:
-                  semesterScope === 'current'
-                    ? isDark
-                      ? '#38BDF8'
-                      : '#2563EB'
-                    : theme.secondary,
-                fontWeight: semesterScope === 'current' ? '700' : '500',
-              },
-            ]}
-          >
-            {currentSemester.code} · Aktuální semestr
-          </Text>
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: semesterScope === 'all' }}
-          onPress={() => setSemesterScope('all')}
-          style={[
-            styles.semesterChip,
-            semesterScope === 'all'
-              ? {
-                  backgroundColor: isDark ? 'rgba(255,255,255,0.12)' : '#F1F5F9',
-                  borderColor: theme.text,
-                }
-              : {
-                  backgroundColor: theme.surface,
-                  borderColor: theme.border,
-                },
-          ]}
-        >
-          <Ionicons
-            name="archive-outline"
-            size={13}
-            color={semesterScope === 'all' ? theme.text : theme.secondary}
-          />
-          <Text
-            style={[
-              styles.semesterChipText,
-              {
-                color: semesterScope === 'all' ? theme.text : theme.secondary,
-                fontWeight: semesterScope === 'all' ? '700' : '500',
-              },
-            ]}
-          >
-            Archiv ({allExams.length})
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* 3. Semester Quick Metric Cards Strip */}
+          {/* 3. Semester Quick Metric Cards Strip */}
       <View style={styles.metricsStrip}>
         {/* Metric A: Upcoming count */}
         <View
@@ -1152,7 +1096,7 @@ export function ExamScreen({
         </View>
       </View>
 
-      {/* 4. Horizontal Exam Switcher Tabs */}
+      {/* 4. Empty state when no exams are in scope */}
       {sortedExams.length === 0 && (
         <View
           style={[
@@ -1213,145 +1157,17 @@ export function ExamScreen({
         </View>
       )}
 
-      {sortedExams.length > 0 && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.examTabsRow}
-        >
-          {sortedExams.map((ex) => {
-            const isSelected = ex.id === activeExam?.id;
-            const exTheme = ex.subjectId ? dynamicThemes[ex.subjectId] : undefined;
-            const exDate = ex.date ? new Date(ex.date) : undefined;
-            const exDays = exDate
-              ? Math.ceil(
-                  (exDate.setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) /
-                    86400000
-                )
-              : undefined;
-
-            return (
-              <Pressable
-                key={ex.id}
-                onPress={() => setSelectedExamId(ex.id)}
-                style={({ pressed }) => [
-                  styles.examTabCard,
-                  {
-                    backgroundColor: isSelected
-                      ? isDark
-                        ? '#13233E'
-                        : '#EFF6FF'
-                      : theme.surface,
-                    borderColor: isSelected
-                      ? isDark
-                        ? '#38BDF8'
-                        : '#2563EB'
-                      : theme.border,
-                  },
-                  pressed && { opacity: 0.8 },
-                ]}
-              >
-                <View style={styles.tabCardTop}>
-                  <View
-                    style={[
-                      styles.tabSubjectDot,
-                      { backgroundColor: exTheme?.primary || '#38BDF8' },
-                    ]}
-                  />
-                  <Text
-                    style={[
-                      styles.tabSubjectCode,
-                      { color: exTheme?.primary || theme.secondary },
-                    ]}
-                  >
-                    {exTheme?.code || 'ZKOUŠKA'}
-                  </Text>
-                  {ex.isCompleted && (
-                    <Ionicons name="checkmark-circle" size={14} color="#10B981" />
-                  )}
-                </View>
-
-                <Text
-                  style={[
-                    styles.examTabTitle,
-                    {
-                      color: isSelected ? theme.text : theme.secondary,
-                      fontWeight: isSelected ? '700' : '600',
-                    },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {cleanSubjectName(ex.subjectName) || ex.title}
-                </Text>
-
-                <View style={styles.tabDaysRow}>
-                  <View
-                    style={[
-                      styles.tabDaysBadge,
-                      ex.isCompleted
-                        ? { backgroundColor: 'rgba(16,185,129,0.15)' }
-                        : exDays !== undefined && exDays <= 3
-                        ? { backgroundColor: 'rgba(244,63,94,0.15)' }
-                        : isSelected
-                        ? { backgroundColor: isDark ? 'rgba(56,189,248,0.2)' : '#DBEAFE' }
-                        : { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9' },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.tabDaysText,
-                        {
-                          color: ex.isCompleted
-                            ? '#10B981'
-                            : exDays !== undefined && exDays <= 3
-                            ? isDark
-                              ? '#FB7185'
-                              : '#E11D48'
-                            : isSelected
-                            ? isDark
-                              ? '#38BDF8'
-                              : '#2563EB'
-                            : theme.secondary,
-                        },
-                      ]}
-                    >
-                      {ex.isCompleted
-                        ? 'Splněno ✓'
-                        : exDays === undefined
-                        ? 'Bez termínu'
-                        : exDays < 0
-                        ? 'Proběhlo'
-                        : exDays === 0
-                        ? 'Dnes!'
-                        : `${exDays} d`}
-                    </Text>
-                  </View>
-                </View>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      )}
-
       <View style={isDesktop ? styles.desktopTwoColContainer : undefined}>
         {/* Levý sloupec na Desktopu (Countdown karta + Checklist + Termíny) */}
         <View style={isDesktop ? styles.desktopLeftCol : undefined}>
           {/* 5. Active Exam Countdown Hero Card */}
       {activeExam ? (
-        <LinearGradient
-          colors={
-            isDark
-              ? ['#0B172B', '#0E2243', '#132C57']
-              : ['#FFFFFF', '#F0F7FF', '#E6F0FA']
-          }
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
+        <View
           style={[
             styles.countdownCard,
             {
-              borderColor: isDark
-                ? 'rgba(56,189,248,0.3)'
-                : 'rgba(37,99,235,0.25)',
+              backgroundColor: theme.surface,
+              borderColor: theme.border,
               shadowColor: theme.cardShadow,
               shadowOpacity: theme.cardShadowOpacity,
             },
@@ -1619,7 +1435,7 @@ export function ExamScreen({
               </Text>
             </View>
           )}
-        </LinearGradient>
+        </View>
       ) : (
         /* Empty State */
         <View
@@ -2427,14 +2243,14 @@ const styles = StyleSheet.create({
 
   /* Hero Countdown Card */
   countdownCard: {
-    borderRadius: radius.large,
-    padding: 20,
-    borderWidth: 1.5,
-    shadowRadius: 20,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 6,
-    gap: 14,
-    marginVertical: 4,
+    borderRadius: radius.medium,
+    padding: 18,
+    borderWidth: 1,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
+    gap: 12,
+    marginVertical: 2,
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -2472,12 +2288,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   subjectTitle: {
-    fontSize: 19,
+    fontSize: 18,
     fontWeight: isIOS ? '800' : '700',
-    lineHeight: 24,
+    lineHeight: 23,
   },
   subjectSubName: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '500',
     marginTop: 2,
   },
@@ -2499,23 +2315,23 @@ const styles = StyleSheet.create({
   countdownCenterBlock: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 6,
+    paddingVertical: 4,
   },
   countNumberWrap: {
     alignItems: 'center',
     gap: 2,
   },
   countNumber: {
-    fontSize: 60,
-    fontWeight: isIOS ? '900' : '800',
-    letterSpacing: -1.5,
-    lineHeight: 64,
+    fontSize: 44,
+    fontWeight: isIOS ? '800' : '700',
+    letterSpacing: -1,
+    lineHeight: 48,
   },
   countLabel: {
-    fontSize: 16,
+    fontSize: 13,
     fontWeight: '700',
     textTransform: 'uppercase',
-    letterSpacing: 1.5,
+    letterSpacing: 1.2,
   },
 
   /* Unicorn Link */
@@ -2883,32 +2699,47 @@ const styles = StyleSheet.create({
     gap: 16,
   },
 
-  /* Mode Switcher */
-  modeSwitcherContainer: {
+  /* Mode Switcher & Scope Toolbar */
+  modeToolbarRow: {
     flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
     gap: 8,
-    marginVertical: 8,
+    marginVertical: 4,
   },
-  modeSwitchBtn: {
+  modeSegmentedGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 3,
+    gap: 3,
+  },
+  modeSegmentBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  modeSegmentBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  scopeToggleChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
     borderWidth: 1,
   },
-  modeSwitchBtnText: {
-    fontSize: 13,
-  },
-  modeBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: radius.pill,
-  },
-  modeBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
+  scopeToggleText: {
+    fontSize: 11.5,
+    fontWeight: '700',
   },
 
   /* Subject Filter Bar */

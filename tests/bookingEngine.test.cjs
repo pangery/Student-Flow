@@ -136,3 +136,31 @@ test('isPureTask ensures Tasks screen only loads pure tasks and excludes tests/e
   assert.equal(isPureTask({ title: 'Certifikační zkouška', examType: 'certification' }), false);
 });
 
+test('dynamic exam slots for real student subjects can be booked and cancelled', async () => {
+  const { getAvailableExamSlots, bookExamSlot, cancelExamSlotBooking } = loadBookingEngine();
+
+  const studentSubjects = [
+    { id: 'sub-fe', name: 'Frontendové systémy - přednáška', weekday: 2, startMinutes: 540, endMinutes: 630, location: 'P301', teacher: 'Ing. Jan Novák' },
+  ];
+
+  const slots = await getAvailableExamSlots([], studentSubjects);
+  const feSlot = slots.find((s) => s.subjectName === 'Frontendové systémy');
+  assert.ok(feSlot, 'Should generate exam slot for real student subject');
+  assert.equal(feSlot.isEnrolled, false);
+
+  const booked = await bookExamSlot(feSlot.id, []);
+  assert.equal(booked.success, true);
+  assert.equal(booked.newExam.subjectName, 'Frontendové systémy');
+  assert.equal(booked.updatedExams.length, 1);
+
+  const enrolledSlot = booked.updatedSlots.find((s) => s.id === feSlot.id);
+  assert.equal(enrolledSlot.isEnrolled, true);
+
+  const cancelled = await cancelExamSlotBooking(feSlot.id, booked.updatedExams);
+  assert.equal(cancelled.success, true);
+  assert.equal(cancelled.updatedExams.length, 0);
+  const unenrolledSlot = cancelled.updatedSlots.find((s) => s.id === feSlot.id);
+  assert.equal(unenrolledSlot.isEnrolled, false);
+});
+
+

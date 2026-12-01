@@ -143,6 +143,7 @@ export async function getAvailableExamSlots(
     let slots: AvailableExamSlot[] = raw ? JSON.parse(raw) : [...INITIAL_AVAILABLE_SLOTS];
 
     // Pokud máme k dispozici zapsané předměty studenta, vygenerujeme pro ně reálné zkouškové termíny
+    let slotsAdded = false;
     if (Array.isArray(enrolledSubjects) && enrolledSubjects.length > 0) {
       const existingSubjectNames = new Set(
         slots.map((s) => cleanSubjectName(s.subjectName).toLowerCase())
@@ -158,22 +159,25 @@ export async function getAvailableExamSlots(
         }
       }
 
+      const dynamicSlots: AvailableExamSlot[] = [];
+      let dayOffset = 0;
       for (const [normKey, sub] of uniqueSubjects.entries()) {
         if (!existingSubjectNames.has(normKey)) {
           existingSubjectNames.add(normKey);
           const subCode = sub.code || `UU.${normKey.slice(0, 3).toUpperCase()}.${normKey.slice(3, 6).toUpperCase()}`;
           const examiner = sub.teacher || 'Garant předmětu';
           const location = sub.location || 'KCD4 (Učebna 3.2)';
+          const safeId = (sub.id || normKey).replace(/[^a-zA-Z0-9_-]/g, '_');
 
           // Přidat řádný a opravný termín pro reálný předmět
-          slots.push(
+          dynamicSlots.push(
             {
-              id: `slot-dyn-${sub.id || normKey}-1`,
+              id: `slot-dyn-${safeId}-1`,
               subjectId: sub.id || normKey,
               subjectName: sub.name,
               code: subCode,
               title: 'Řádný zkouškový termín (Písemný test + Obhajoba)',
-              date: dateAfterDays(12, 9),
+              date: dateAfterDays(10 + dayOffset * 2, 9),
               location,
               examiner,
               capacity: 30,
@@ -183,12 +187,12 @@ export async function getAvailableExamSlots(
               notes: `Řádný termín zkoušky z předmětu ${sub.name}.`,
             },
             {
-              id: `slot-dyn-${sub.id || normKey}-2`,
+              id: `slot-dyn-${safeId}-2`,
               subjectId: sub.id || normKey,
               subjectName: sub.name,
               code: subCode,
               title: '1. Opravný zkouškový termín',
-              date: dateAfterDays(26, 13),
+              date: dateAfterDays(24 + dayOffset * 2, 13),
               location,
               examiner,
               capacity: 25,
@@ -198,8 +202,19 @@ export async function getAvailableExamSlots(
               notes: `Opravný termín pro studenty s neúspěšným řádným pokusem.`,
             }
           );
+          dayOffset += 1;
+          slotsAdded = true;
         }
       }
+
+      if (dynamicSlots.length > 0) {
+        // Reálné předměty studenta zařadit na začátek seznamu
+        slots = [...dynamicSlots, ...slots];
+      }
+    }
+
+    if (slotsAdded) {
+      await AsyncStorage.setItem(STORAGE_KEY_CUSTOM_BOOKINGS, JSON.stringify(slots));
     }
 
     // Synchronizace s reálně přihlášenými zkouškami
@@ -225,7 +240,8 @@ export async function getAvailableExamSlots(
 export async function bookExamSlot(
   slotId: string,
   currentExams: ExamItem[] = [],
-  token?: string
+  token?: string,
+  fallbackSlot?: AvailableExamSlot
 ): Promise<{ success: boolean; newExam: ExamItem; updatedExams: ExamItem[]; updatedSlots: AvailableExamSlot[] }> {
   // Pokud je k dispozici backend a token, odešle uuCommand
   if (BOOKING_ENGINE_BASE_URI && token) {
@@ -243,7 +259,11 @@ export async function bookExamSlot(
   const raw = await AsyncStorage.getItem(STORAGE_KEY_CUSTOM_BOOKINGS);
   const slots: AvailableExamSlot[] = raw ? JSON.parse(raw) : [...INITIAL_AVAILABLE_SLOTS];
 
-  const targetSlot = slots.find((s) => s.id === slotId);
+  let targetSlot = slots.find((s) => s.id === slotId);
+  if (!targetSlot && fallbackSlot && fallbackSlot.id === slotId) {
+    targetSlot = fallbackSlot;
+    slots.unshift(fallbackSlot);
+  }
   if (!targetSlot) {
     throw new Error('Termín nebyl nalezen.');
   }
