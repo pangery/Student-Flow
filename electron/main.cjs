@@ -173,7 +173,6 @@ async function createWindow() {
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
-      partition: 'persist:studentflow',
       nodeIntegration: false,
       contextIsolation: true,
       webSecurity: false,
