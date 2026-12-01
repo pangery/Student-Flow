@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ExamItem, Subject } from '../types/models';
 import { callUuCmd } from './plus4uClient';
-import { BOOKING_ENGINE_BASE_URI } from './plus4uConfig';
+import { BOOKING_ENGINE_BASE_URI, MANAGEMENT_KIT_BASE_URI } from './plus4uConfig';
 import { cleanSubjectName } from './schoolDisplay';
 import { isDateInCurrentSemester } from './semester';
 
@@ -131,6 +131,121 @@ export const INITIAL_AVAILABLE_SLOTS: AvailableExamSlot[] = [
 ];
 
 /**
+ * Extrahuje 24-znaková hexadecimální productId pro uuBookingEngine z uu5/JSON obsahu stránky uuManagementKit.
+ */
+export function extractBookingProductIdsFromUu5(content: unknown): string[] {
+  const text = typeof content === 'string' ? content : JSON.stringify(content ?? '');
+  if (!text) return [];
+  const ids = new Set<string>();
+
+  // 1. Přímé atributy product / productId / productOid (např. product="6a61cfa7bb2cbb7c5ceee28f")
+  const attrRegex = /(?:product(?:Id|Oid)?)\s*[:=]\s*["']?([0-9a-f]{24})["']?/gi;
+  let m: RegExpExecArray | null;
+  while ((m = attrRegex.exec(text)) !== null) {
+    if (m[1]) ids.add(m[1]);
+  }
+
+  // 2. Pole productList (např. productList=["6a61cfa7bb2cbb7c5ceee28f", ...] nebo productList=%5B...%5D)
+  const listRegex = /productList\s*[:=]\s*\[([^\]]+)\]/gi;
+  while ((m = listRegex.exec(text)) !== null) {
+    const inner = m[1] || '';
+    const hexRegex = /([0-9a-f]{24})/gi;
+    let hm: RegExpExecArray | null;
+    while ((hm = hexRegex.exec(inner)) !== null) {
+      if (hm[1]) ids.add(hm[1]);
+    }
+  }
+
+  return Array.from(ids);
+}
+
+/**
+ * Projde dokumenty předmětů studenta v uuManagementKit a vytáhne vložená productId pro uuBookingEngine.
+ */
+export async function discoverBookingProductsFromManagementKit(
+  token: string,
+  enrolledSubjects: Subject[] = [],
+  managementKitBaseUri = MANAGEMENT_KIT_BASE_URI
+): Promise<{ productIds: string[]; productNameById: Map<string, string> }> {
+  const productIds: string[] = [];
+  const productNameById = new Map<string, string>();
+  if (!managementKitBaseUri || !managementKitBaseUri.trim() || !token) {
+    return { productIds, productNameById };
+  }
+
+  const studentSubjectNorms = new Set(
+    enrolledSubjects.map((s) => cleanSubjectName(s.name).toLowerCase()).filter(Boolean)
+  );
+
+  try {
+    const docListRes = await callUuCmd<BookingListResult>(managementKitBaseUri, 'document/list', {
+      token,
+      method: 'GET',
+      dtoIn: { pageInfo: { pageIndex: 0, pageSize: 200 } },
+    });
+
+    const docs = (docListRes?.itemList ?? []).filter((doc) => {
+      if (!doc || !(doc.oid || doc.id)) return false;
+      const docName = cleanSubjectName(doc.name || '');
+      if (studentSubjectNorms.size === 0) return true;
+      return studentSubjectNorms.has(docName.toLowerCase());
+    });
+
+    const seenIds = new Set<string>();
+    // Omezíme na max 15 předmětů, aby byla synchronizace rychlá
+    await Promise.all(
+      docs.slice(0, 15).map(async (doc) => {
+        const docOid = String(doc.oid || doc.id);
+        const subjectName = cleanSubjectName(doc.name || 'Předmět');
+        try {
+          const pagesRes = await callUuCmd<BookingListResult>(managementKitBaseUri, 'page/list', {
+            token,
+            method: 'GET',
+            dtoIn: { documentOid: docOid, pageInfo: { pageIndex: 0, pageSize: 50 } },
+          });
+          const pages = pagesRes?.itemList ?? [];
+          // Preferovat stránku "Termíny k přihlášení" / "Zkoušky"
+          const examPages = pages.filter((p) =>
+            /(termín|termin|zkoušk|zkousk|přihlá|prihla|booking)/i.test(String(p?.name || ''))
+          );
+          const pagesToInspect = examPages.length > 0 ? examPages : pages.slice(0, 5);
+
+          for (const page of pagesToInspect) {
+            const pageOid = String(page?.oid || page?.id || '');
+            let found = extractBookingProductIdsFromUu5(page);
+            if (found.length === 0 && pageOid) {
+              try {
+                const loadedPage = await callUuCmd<any>(managementKitBaseUri, 'page/load', {
+                  token,
+                  method: 'GET',
+                  dtoIn: { oid: pageOid, documentOid: docOid },
+                });
+                found = extractBookingProductIdsFromUu5(loadedPage);
+              } catch {
+                // Ignorovat nedostupnou stránku
+              }
+            }
+            for (const pid of found) {
+              if (!seenIds.has(pid)) {
+                seenIds.add(pid);
+                productIds.push(pid);
+                productNameById.set(pid, subjectName);
+              }
+            }
+          }
+        } catch {
+          // Jednotlivý dokument nesmí zastavit ostatní
+        }
+      })
+    );
+  } catch {
+    // uuManagementKit není dostupný nebo nemá oprávnění
+  }
+
+  return { productIds, productNameById };
+}
+
+/**
  * Načte reálné vypsané termíny k přihlášení přímo z Plus4U uuBookingEngine API
  * přes oficiální uuCommand `offer/timeslot/list`.
  */
@@ -144,30 +259,40 @@ export async function fetchAvailableExamSlotsFromApi(
     return [];
   }
 
-  // 1. Pokusit se najít ID produktů (předmětů) v uuBookingEngine pro zapsané předměty studenta
+  // 1. Pokusit se najít ID produktů (předmětů) z uuManagementKit stránek předmětů
   const matchedProductIds: string[] = [];
   const productNameById = new Map<string, string>();
   const studentSubjectNorms = new Set(
     enrolledSubjects.map((s) => cleanSubjectName(s.name).toLowerCase()).filter(Boolean)
   );
 
-  try {
-    const prodRes = await callUuCmd<BookingListResult>(baseUri, 'product/list', {
-      token,
-      method: 'GET',
-      dtoIn: { pageInfo: { pageIndex: 0, pageSize: 500 } },
-    });
-    for (const p of prodRes?.itemList ?? []) {
-      const pid = String(p?.id || p?.oid || '');
-      const pname = cleanSubjectName(p?.name || p?.title || '');
-      if (!pid) continue;
-      if (pname) productNameById.set(pid, pname);
-      if (studentSubjectNorms.size === 0 || studentSubjectNorms.has(pname.toLowerCase())) {
-        matchedProductIds.push(pid);
+  const mkDiscovery = await discoverBookingProductsFromManagementKit(token, enrolledSubjects);
+  for (const pid of mkDiscovery.productIds) {
+    matchedProductIds.push(pid);
+    const pname = mkDiscovery.productNameById.get(pid);
+    if (pname) productNameById.set(pid, pname);
+  }
+
+  // 2. Doplnit případně přes product/list v uuBookingEngine
+  if (matchedProductIds.length === 0) {
+    try {
+      const prodRes = await callUuCmd<BookingListResult>(baseUri, 'product/list', {
+        token,
+        method: 'GET',
+        dtoIn: { pageInfo: { pageIndex: 0, pageSize: 500 } },
+      });
+      for (const p of prodRes?.itemList ?? []) {
+        const pid = String(p?.id || p?.oid || '');
+        const pname = cleanSubjectName(p?.name || p?.title || '');
+        if (!pid) continue;
+        if (pname) productNameById.set(pid, pname);
+        if (studentSubjectNorms.size === 0 || studentSubjectNorms.has(pname.toLowerCase())) {
+          matchedProductIds.push(pid);
+        }
       }
+    } catch {
+      // product/list nemusí být přístupný pro studentskou roli; zkusíme vytáhnout productId z vlastních objednávek
     }
-  } catch {
-    // product/list nemusí být přístupný pro studentskou roli; zkusíme vytáhnout productId z vlastních objednávek
   }
 
   if (matchedProductIds.length === 0) {

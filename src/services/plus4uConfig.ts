@@ -35,3 +35,8 @@ export const STUDY_ENGINE_BASE_URI = process.env.EXPO_PUBLIC_STUDY_ENGINE_BASE_U
 export const BOOKING_ENGINE_BASE_URI =
   process.env.EXPO_PUBLIC_BOOKING_ENGINE_BASE_URI ||
   'https://uuapp.plus4u.net/uu-bookingengine-maing01/e81bb5121bd24c7394cff6a0907aff2b/';
+
+/** School ManagementKit workspace containing subject pages with embedded uuBookingEngine product IDs. */
+export const MANAGEMENT_KIT_BASE_URI =
+  process.env.EXPO_PUBLIC_MANAGEMENT_KIT_BASE_URI ||
+  'https://uuapp.plus4u.net/uu-managementkit-maing02/38744216cb324edca986789798259ba9/';

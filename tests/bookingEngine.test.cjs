@@ -43,6 +43,7 @@ function loadBookingEngine() {
     if (name === './plus4uConfig') {
       return {
         BOOKING_ENGINE_BASE_URI: '',
+        MANAGEMENT_KIT_BASE_URI: '',
       };
     }
     if (name === './semester') {
@@ -162,5 +163,21 @@ test('dynamic exam slots for real student subjects can be booked and cancelled',
   const unenrolledSlot = cancelled.updatedSlots.find((s) => s.id === feSlot.id);
   assert.equal(unenrolledSlot.isEnrolled, false);
 });
+
+test('extractBookingProductIdsFromUu5 extracts uuBookingEngine product IDs from ManagementKit pages', () => {
+  const { extractBookingProductIdsFromUu5 } = loadBookingEngine();
+  const sampleUu5 = `
+    <uu5string/>
+    <UuBookingEngine.Bricks.TimeslotList product="6a61cfa7bb2cbb7c5ceee28f" />
+    <UuBookingEngine.Bricks.Order productList=["6a61cfc2bb2cbb7c5ceee297", "6a61cfc4bb2cbb7c5ceee29f"] />
+  `;
+  const ids = extractBookingProductIdsFromUu5(sampleUu5);
+  assert.deepEqual(ids.sort(), [
+    '6a61cfa7bb2cbb7c5ceee28f',
+    '6a61cfc2bb2cbb7c5ceee297',
+    '6a61cfc4bb2cbb7c5ceee29f',
+  ]);
+});
+
 
 
