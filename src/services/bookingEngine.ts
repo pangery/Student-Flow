@@ -43,7 +43,7 @@ export type AvailableExamSlot = {
   notes?: string;
 };
 
-const STORAGE_KEY_CUSTOM_BOOKINGS = 'studentflow.booking.slots.v1';
+const STORAGE_KEY_CUSTOM_BOOKINGS = 'studentflow.booking.slots.v2';
 
 const dateAfterDays = (days: number, hour = 9): string => {
   const d = new Date();
@@ -167,7 +167,29 @@ export async function fetchAvailableExamSlotsFromApi(
       }
     }
   } catch {
-    // product/list nemusí být přístupný pro studentskou roli; pokračujeme přímo na offer/timeslot/list
+    // product/list nemusí být přístupný pro studentskou roli; zkusíme vytáhnout productId z vlastních objednávek
+  }
+
+  if (matchedProductIds.length === 0) {
+    try {
+      const ordersRes = await callUuCmd<BookingListResult>(baseUri, 'order/listMyOrders', {
+        token,
+        method: 'GET',
+        dtoIn: { loadTimeslots: true, pageInfo: { pageIndex: 0, pageSize: 1000 } },
+      });
+      const seen = new Set<string>();
+      for (const ord of ordersRes?.itemList ?? []) {
+        const pid = String(ord?.product?.id || ord?.productId || (typeof ord?.product === 'string' ? ord.product : '') || '');
+        if (pid && !seen.has(pid)) {
+          seen.add(pid);
+          matchedProductIds.push(pid);
+          const pname = cleanSubjectName(ord?.product?.name || ord?.productName || ord?.subjectName || '');
+          if (pname) productNameById.set(pid, pname);
+        }
+      }
+    } catch {
+      // Pokračujeme bez productList
+    }
   }
 
   // 2. Zavolat oficiální `offer/timeslot/list`
@@ -280,16 +302,14 @@ export async function getAvailableExamSlots(
   try {
     if (token && uuIdentity && BOOKING_ENGINE_BASE_URI) {
       const liveSlots = await fetchAvailableExamSlotsFromApi(token, uuIdentity, enrolledSubjects);
-      if (liveSlots.length > 0) {
-        const synced = liveSlots.map((slot) => ({
-          ...slot,
-          isEnrolled:
-            slot.isEnrolled ||
-            enrolledExamIds.some((id) => id === slot.id || id === `booking_${slot.id}` || id === `study_oral_exam_${slot.id}`),
-        }));
-        await AsyncStorage.setItem(STORAGE_KEY_CUSTOM_BOOKINGS, JSON.stringify(synced));
-        return synced;
-      }
+      const synced = liveSlots.map((slot) => ({
+        ...slot,
+        isEnrolled:
+          slot.isEnrolled ||
+          enrolledExamIds.some((id) => id === slot.id || id === `booking_${slot.id}` || id === `study_oral_exam_${slot.id}`),
+      }));
+      await AsyncStorage.setItem(STORAGE_KEY_CUSTOM_BOOKINGS, JSON.stringify(synced));
+      return synced;
     }
 
     const raw = await AsyncStorage.getItem(STORAGE_KEY_CUSTOM_BOOKINGS);
