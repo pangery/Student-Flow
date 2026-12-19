@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Linking,
@@ -15,7 +15,7 @@ import { cleanSubjectName, deadlineLabel, isPureTask, schoolStateLabel } from '.
 import { getSemesterForDate, isDateInCurrentSemester } from '../services/semester';
 import { BottomSheet } from '../components/BottomSheet';
 import { Screen } from '../components/Screen';
-import { isIOS } from '../theme/platform';
+import { isIOS, useResponsiveLayout } from '../theme/platform';
 import { getSubjectThemes, radius, spacing, useAppTheme } from '../theme/theme';
 import type { Subject, TaskItem } from '../types/models';
 
@@ -25,8 +25,10 @@ type Props = {
   tasks: TaskItem[];
   subjects?: Subject[];
   initialSelectedTaskId?: string | null;
+  initialSelectedSubjectId?: string | null;
   onToggle: (id: string) => void;
   onAddTask?: (task: TaskItem) => void;
+  onUpdateTask?: (task: TaskItem) => void;
   onDeleteTask?: (id: string) => void;
   onOpenSourceUrl?: (url: string, title?: string) => void;
   onRefresh?: () => void;
@@ -37,8 +39,10 @@ export function TasksScreen({
   tasks,
   subjects = [],
   initialSelectedTaskId,
+  initialSelectedSubjectId,
   onToggle,
   onAddTask,
+  onUpdateTask,
   onDeleteTask,
   onOpenSourceUrl,
   onRefresh,
@@ -51,18 +55,32 @@ export function TasksScreen({
   const theme = useAppTheme();
   const isDark = theme.isDark;
   const dynamicThemes = useMemo(() => getSubjectThemes(isDark), [isDark]);
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 900;
+  const { isTwoColumn: isDesktop } = useResponsiveLayout();
 
   const currentSemester = useMemo(() => getSemesterForDate(), []);
   const [semesterScope, setSemesterScope] = useState<'current' | 'all'>('current');
   const [filter, setFilter] = useState<TaskFilter>('all');
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(
+    initialSelectedSubjectId ?? null
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [modalVisible, setModalVisible] = useState(false);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(
     initialSelectedTaskId ?? null
   );
+
+  useEffect(() => {
+    if (initialSelectedSubjectId !== undefined) {
+      setSelectedSubjectId(initialSelectedSubjectId);
+    }
+  }, [initialSelectedSubjectId]);
+
+  useEffect(() => {
+    if (initialSelectedTaskId) {
+      setHighlightedTaskId(initialSelectedTaskId);
+    }
+  }, [initialSelectedTaskId]);
 
   // New task form state
   const [newTitle, setNewTitle] = useState('');
@@ -176,6 +194,25 @@ export function TasksScreen({
       });
   }, [scopedTasks, selectedSubjectId, availableSubjects, filter, searchQuery]);
 
+  const handleOpenEditTask = (task: TaskItem) => {
+    if (task.source === 'unicorn') return;
+    setEditingTaskId(task.id);
+    setNewTitle(task.title);
+    setNewSubjectId(task.subjectId || '');
+    setNewPriority(task.priority || 'medium');
+    setNewNotes(task.notes || '');
+    if (task.dueDate) {
+      const diff = Math.max(
+        1,
+        Math.ceil((new Date(task.dueDate).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000)
+      );
+      setNewDaysAhead(diff);
+    } else {
+      setNewDaysAhead(2);
+    }
+    setModalVisible(true);
+  };
+
   const handleCreateTask = () => {
     if (!newTitle.trim()) {
       Alert.alert('Chybí název', 'Zadej prosím název úkolu.');
@@ -187,22 +224,38 @@ export function TasksScreen({
 
     const chosenSubject = subjects.find((s) => s.id === newSubjectId);
 
-    const newTask: TaskItem = {
-      id: 'local_task_' + Date.now(),
-      title: newTitle.trim(),
-      dueDate: dueDateObj.toISOString(),
-      isCompleted: false,
-      subjectId: newSubjectId,
-      subjectName: chosenSubject?.name || 'Všeobecné',
-      priority: newPriority,
-      notes: newNotes.trim() || undefined,
-    };
+    if (editingTaskId) {
+      const existing = tasks.find((t) => t.id === editingTaskId);
+      if (existing && onUpdateTask) {
+        onUpdateTask({
+          ...existing,
+          title: newTitle.trim(),
+          dueDate: dueDateObj.toISOString(),
+          subjectId: newSubjectId,
+          subjectName: chosenSubject?.name || existing.subjectName || 'Všeobecné',
+          priority: newPriority,
+          notes: newNotes.trim() || undefined,
+        });
+      }
+    } else {
+      const newTask: TaskItem = {
+        id: 'local_task_' + Date.now(),
+        title: newTitle.trim(),
+        dueDate: dueDateObj.toISOString(),
+        isCompleted: false,
+        subjectId: newSubjectId,
+        subjectName: chosenSubject?.name || 'Všeobecné',
+        priority: newPriority,
+        notes: newNotes.trim() || undefined,
+      };
 
-    if (onAddTask) {
-      onAddTask(newTask);
+      if (onAddTask) {
+        onAddTask(newTask);
+      }
     }
 
     // Reset and close
+    setEditingTaskId(null);
     setNewTitle('');
     setNewNotes('');
     setNewDaysAhead(2);
@@ -225,7 +278,7 @@ export function TasksScreen({
   };
 
   return (
-    <Screen>
+    <Screen onRefresh={onRefresh} refreshing={isRefreshing}>
       {/* Header with Title and Add Button */}
       <View style={styles.headerRow}>
         <View style={styles.headerGroup}>
@@ -242,11 +295,10 @@ export function TasksScreen({
               disabled={isRefreshing}
               hitSlop={8}
               style={({ pressed }) => [
-                styles.addBtn,
+                styles.iconActionBtn,
                 {
-                  backgroundColor: isDark ? 'rgba(56, 189, 248, 0.15)' : '#EFF6FF',
-                  borderColor: isDark ? '#38BDF8' : '#2563EB',
-                  paddingHorizontal: 10,
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
                 },
                 pressed && { opacity: 0.7 },
               ]}
@@ -260,137 +312,50 @@ export function TasksScreen({
           )}
 
           <Pressable
-            onPress={() => { setNewSubjectId(''); setModalVisible(true); }}
+            onPress={() => {
+              setEditingTaskId(null);
+              setNewTitle('');
+              setNewNotes('');
+              setNewSubjectId('');
+              setModalVisible(true);
+            }}
             style={({ pressed }) => [
               styles.addBtn,
               {
                 backgroundColor: isDark ? '#2563EB' : '#0F172A',
-                borderColor: isDark ? '#38BDF8' : '#1E293B',
+                borderColor: isDark ? '#38BDF8' : '#0F172A',
               },
-              pressed && { opacity: 0.8, transform: [{ scale: 0.97 }] },
+              pressed && { opacity: 0.85, transform: [{ scale: 0.98 }] },
             ]}
           >
-            <Ionicons name="add" size={18} color="#FFFFFF" />
+            <Ionicons name="add" size={17} color="#FFFFFF" />
             <Text style={styles.addBtnText}>Nový úkol</Text>
           </Pressable>
         </View>
       </View>
 
-      {/* Semester Scope Bar */}
-      <View style={styles.semesterBarRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: semesterScope === 'current' }}
-          onPress={() => setSemesterScope('current')}
-          style={[
-            styles.semesterChip,
-            semesterScope === 'current'
-              ? {
-                  backgroundColor: isDark ? 'rgba(56,189,248,0.14)' : '#EFF6FF',
-                  borderColor: isDark ? '#38BDF8' : '#2563EB',
-                }
-              : {
-                  backgroundColor: theme.surface,
-                  borderColor: theme.border,
-                },
-          ]}
-        >
-          <Ionicons
-            name="school-outline"
-            size={13}
-            color={semesterScope === 'current' ? (isDark ? '#38BDF8' : '#2563EB') : theme.secondary}
-          />
-          <Text
-            style={[
-              styles.semesterChipText,
-              {
-                color: semesterScope === 'current' ? (isDark ? '#38BDF8' : '#2563EB') : theme.secondary,
-                fontWeight: semesterScope === 'current' ? '700' : '500',
-              },
-            ]}
-          >
-            {currentSemester.code} · Aktuální semestr
-          </Text>
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: semesterScope === 'all' }}
-          onPress={() => setSemesterScope('all')}
-          style={[
-            styles.semesterChip,
-            semesterScope === 'all'
-              ? {
-                  backgroundColor: isDark ? 'rgba(255,255,255,0.12)' : '#F1F5F9',
-                  borderColor: theme.text,
-                }
-              : {
-                  backgroundColor: theme.surface,
-                  borderColor: theme.border,
-                },
-          ]}
-        >
-          <Ionicons
-            name="archive-outline"
-            size={13}
-            color={semesterScope === 'all' ? theme.text : theme.secondary}
-          />
-          <Text
-            style={[
-              styles.semesterChipText,
-              {
-                color: semesterScope === 'all' ? theme.text : theme.secondary,
-                fontWeight: semesterScope === 'all' ? '700' : '500',
-              },
-            ]}
-          >
-            Archiv
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Progress Overview Card */}
+      {/* Compact Progress Overview Bar */}
       <View
         style={[
           styles.overviewCard,
           {
             backgroundColor: theme.surface,
             borderColor: theme.border,
-            shadowColor: theme.cardShadow,
-            shadowOpacity: theme.cardShadowOpacity,
           },
         ]}
       >
-        <View
-          style={[
-            styles.progressCircleWrap,
-            {
-              backgroundColor: isDark ? 'rgba(59,130,246,0.12)' : '#EFF6FF',
-              borderColor: isDark ? '#3B82F6' : '#2563EB',
-            },
-          ]}
-        >
-          <Text style={[styles.progressPercentText, { color: theme.text }]}>
-            {progressPercent}%
-          </Text>
-          <Text style={[styles.progressLabel, { color: isDark ? '#38BDF8' : '#2563EB' }]}>
-            HOTOVO
-          </Text>
-        </View>
-
         <View style={styles.overviewInfo}>
-          <Text style={[styles.overviewTitle, { color: theme.text }]}>
-            {doneCount === scopedTasks.length && scopedTasks.length > 0
-              ? 'Všechny úkoly máš hotové! 🎉'
-              : 'Plň úkoly krok po kroku'}
-          </Text>
-          <Text style={[styles.overviewSubtitle, { color: theme.secondary }]}>
-            {activeCount === 0
-              ? 'Vše splněno, užij si volný čas nebo otevři učebnice.'
-              : `Zbývá ti ${activeCount} z ${scopedTasks.length} studijních úkolů.`}
-          </Text>
+          <View style={styles.overviewTopRow}>
+            <Text style={[styles.overviewTitle, { color: theme.text }]}>
+              {doneCount === scopedTasks.length && scopedTasks.length > 0
+                ? 'Všechny úkoly hotové 🎉'
+                : 'Průběh plnění úkolů'}
+            </Text>
+            <Text style={[styles.overviewPercentBadge, { color: isDark ? '#38BDF8' : '#2563EB' }]}>
+              {doneCount}/{scopedTasks.length} ({progressPercent}%)
+            </Text>
+          </View>
 
-          {/* Mini progress bar */}
           <View
             style={[
               styles.progressBarTrack,
@@ -435,86 +400,78 @@ export function TasksScreen({
         )}
       </View>
 
-      {/* Filter Tabs */}
-      <View style={styles.filterRow}>
-        <Pressable
-          onPress={() => setFilter('all')}
+      {/* Unified Status & Scope Bar */}
+      <View style={styles.filterToolbarRow}>
+        <View
           style={[
-            styles.filterChip,
+            styles.segmentedGroup,
             {
-              backgroundColor:
-                filter === 'all'
-                  ? isDark
-                    ? '#2563EB'
-                    : '#0F172A'
-                  : isDark
-                  ? 'rgba(255,255,255,0.06)'
-                  : '#F1F5F9',
+              backgroundColor: theme.surface,
               borderColor: theme.border,
             },
           ]}
         >
-          <Text
-            style={[
-              styles.filterText,
-              { color: filter === 'all' ? '#FFFFFF' : theme.secondary },
-            ]}
-          >
-            Všechny ({scopedTasks.length})
-          </Text>
-        </Pressable>
+          {([
+            ['all', `Vše (${scopedTasks.length})`],
+            ['active', `Aktivní (${activeCount})`],
+            ['done', `Hotové (${doneCount})`],
+          ] as const).map(([key, label]) => {
+            const active = filter === key;
+            return (
+              <Pressable
+                key={key}
+                onPress={() => setFilter(key)}
+                style={[
+                  styles.segmentBtn,
+                  active && {
+                    backgroundColor: isDark ? '#2563EB' : '#0F172A',
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.segmentBtnText,
+                    { color: active ? '#FFFFFF' : theme.secondary },
+                  ]}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
 
         <Pressable
-          onPress={() => setFilter('active')}
+          accessibilityRole="button"
+          accessibilityState={{ selected: semesterScope === 'all' }}
+          onPress={() => setSemesterScope(semesterScope === 'current' ? 'all' : 'current')}
           style={[
-            styles.filterChip,
-            {
-              backgroundColor:
-                filter === 'active'
-                  ? isDark
-                    ? '#2563EB'
-                    : '#0F172A'
-                  : isDark
-                  ? 'rgba(255,255,255,0.06)'
-                  : '#F1F5F9',
-              borderColor: theme.border,
-            },
+            styles.scopeToggleChip,
+            semesterScope === 'all'
+              ? {
+                  backgroundColor: isDark ? 'rgba(56,189,248,0.14)' : '#EFF6FF',
+                  borderColor: isDark ? '#38BDF8' : '#2563EB',
+                }
+              : {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                },
           ]}
         >
+          <Ionicons
+            name={semesterScope === 'current' ? 'school-outline' : 'archive-outline'}
+            size={13}
+            color={semesterScope === 'all' ? (isDark ? '#38BDF8' : '#2563EB') : theme.secondary}
+          />
           <Text
             style={[
-              styles.filterText,
-              { color: filter === 'active' ? '#FFFFFF' : theme.secondary },
+              styles.scopeToggleText,
+              {
+                color: semesterScope === 'all' ? (isDark ? '#38BDF8' : '#2563EB') : theme.secondary,
+              },
             ]}
           >
-            Aktivní ({activeCount})
-          </Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => setFilter('done')}
-          style={[
-            styles.filterChip,
-            {
-              backgroundColor:
-                filter === 'done'
-                  ? isDark
-                    ? '#2563EB'
-                    : '#0F172A'
-                  : isDark
-                  ? 'rgba(255,255,255,0.06)'
-                  : '#F1F5F9',
-              borderColor: theme.border,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.filterText,
-              { color: filter === 'done' ? '#FFFFFF' : theme.secondary },
-            ]}
-          >
-            Hotové ({doneCount})
+            {semesterScope === 'current' ? currentSemester.code : 'Archiv'}
           </Text>
         </Pressable>
       </View>
@@ -656,22 +613,6 @@ export function TasksScreen({
             );
           })}
         </ScrollView>
-      </View>
-
-      {/* Informace o plánovaných oznámeních k deadlinům */}
-      <View
-        style={[
-          styles.notifInfoBanner,
-          {
-            backgroundColor: isDark ? 'rgba(56, 189, 248, 0.08)' : '#F0F9FF',
-            borderColor: isDark ? 'rgba(56, 189, 248, 0.25)' : '#BAE6FD',
-          },
-        ]}
-      >
-        <Ionicons name="notifications" size={13} color={isDark ? '#38BDF8' : '#0284C7'} />
-        <Text style={[styles.notifInfoText, { color: isDark ? '#BAE6FD' : '#0369A1' }]}>
-          Připomínky termínů: StudentFlow ti automaticky odešle oznámení 24 hodin před každým deadlinem.
-        </Text>
       </View>
 
       {/* Task List */}
@@ -958,51 +899,49 @@ export function TasksScreen({
                         </Text>
                       </View>
                     ) : null}
-
-                    {!isDone && (
-                      <View
-                        style={[
-                          styles.notifBadge,
-                          {
-                            backgroundColor: isDark ? 'rgba(16,185,129,0.12)' : '#ECFDF5',
-                            borderColor: isDark ? 'rgba(16,185,129,0.3)' : '#A7F3D0',
-                          },
-                        ]}
-                      >
-                        <Ionicons
-                          name="notifications-outline"
-                          size={11}
-                          color={isDark ? '#34D399' : '#059669'}
-                        />
-                        <Text
-                          style={[
-                            styles.notifBadgeText,
-                            { color: isDark ? '#34D399' : '#059669' },
-                          ]}
-                        >
-                          Notifikace 24h
-                        </Text>
-                      </View>
-                    )}
                   </View>
                 </View>
 
-                {/* Delete button */}
-                {Boolean(onDeleteTask) && !task.source && (
-                  <Pressable
-                    onPress={() => confirmDelete(task)}
-                    hitSlop={10}
-                    style={({ pressed }) => [
-                      styles.trashBtn,
-                      pressed && { opacity: 0.5 },
-                    ]}
-                  >
-                    <Ionicons
-                      name="trash-outline"
-                      size={17}
-                      color={isDark ? '#64748B' : '#94A3B8'}
-                    />
-                  </Pressable>
+                {/* Edit & Delete buttons for custom tasks */}
+                {!task.source && (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                    {Boolean(onUpdateTask) && (
+                      <Pressable
+                        onPress={() => handleOpenEditTask(task)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Upravit úkol"
+                        style={({ pressed }) => [
+                          styles.trashBtn,
+                          pressed && { opacity: 0.5 },
+                        ]}
+                      >
+                        <Ionicons
+                          name="create-outline"
+                          size={17}
+                          color={isDark ? '#64748B' : '#94A3B8'}
+                        />
+                      </Pressable>
+                    )}
+                    {Boolean(onDeleteTask) && (
+                      <Pressable
+                        onPress={() => confirmDelete(task)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Smazat úkol"
+                        style={({ pressed }) => [
+                          styles.trashBtn,
+                          pressed && { opacity: 0.5 },
+                        ]}
+                      >
+                        <Ionicons
+                          name="trash-outline"
+                          size={17}
+                          color={isDark ? '#64748B' : '#94A3B8'}
+                        />
+                      </Pressable>
+                    )}
+                  </View>
                 )}
               </View>
             );
@@ -1022,9 +961,13 @@ export function TasksScreen({
             {/* Modal Header */}
             <View style={styles.modalHeader}>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={[styles.modalTitle, { color: theme.text }]}>Nový úkol</Text>
+                <Text style={[styles.modalTitle, { color: theme.text }]}>
+                  {editingTaskId ? 'Upravit úkol' : 'Nový úkol'}
+                </Text>
                 <Text style={[styles.modalSub, { color: theme.secondary }]}>
-                  Přidej si povinnost a nastav termín
+                  {editingTaskId
+                    ? 'Uprav název, předmět, prioritu nebo poznámku'
+                    : 'Přidej si povinnost a nastav termín'}
                 </Text>
               </View>
 
@@ -1142,7 +1085,7 @@ export function TasksScreen({
                   style={[styles.textInput, { minHeight: 88, textAlignVertical: 'top', color: theme.text, borderColor: theme.border }]} />
               </View>
               <Pressable accessibilityRole="button" onPress={handleCreateTask} style={[styles.submitBtn, { backgroundColor: '#2563EB' }]}>
-                <Text style={styles.submitBtnText}>Přidat úkol</Text>
+                <Text style={styles.submitBtnText}>{editingTaskId ? 'Uložit změny' : 'Přidat úkol'}</Text>
               </Pressable>
             </ScrollView>
       </BottomSheet>
@@ -1176,84 +1119,95 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     letterSpacing: isIOS ? -0.5 : 0,
   },
+  iconActionBtn: {
+    height: 38,
+    width: 38,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   addBtn: {
-    minHeight: 44,
+    height: 38,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     paddingHorizontal: 14,
-    paddingVertical: 8,
     borderRadius: radius.pill,
     borderWidth: 1,
   },
   addBtnText: {
     color: '#FFFFFF',
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '700',
   },
-  semesterBarRow: {
+  filterToolbarRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
     gap: 8,
-    marginBottom: 2,
   },
-  semesterChip: {
+  segmentedGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
+    borderRadius: 11,
+    borderWidth: 1,
+    padding: 3,
+    gap: 2,
+  },
+  segmentBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  segmentBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  scopeToggleChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
     borderWidth: 1,
   },
-  semesterChipText: {
-    fontSize: 12,
+  scopeToggleText: {
+    fontSize: 11.5,
+    fontWeight: '700',
   },
   overviewCard: {
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: radius.medium,
-    padding: spacing.md,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     borderWidth: 1,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 3,
-    gap: 16,
-  },
-  progressCircleWrap: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    borderWidth: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  progressPercentText: {
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  progressLabel: {
-    fontSize: 8,
-    fontWeight: '800',
-    letterSpacing: 0.5,
   },
   overviewInfo: {
     minWidth: 0,
     flex: 1,
-    gap: 4,
+    gap: 8,
+  },
+  overviewTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   overviewTitle: {
-    fontSize: 15.5,
-    fontWeight: isIOS ? '800' : '700',
+    fontSize: 13.5,
+    fontWeight: '700',
   },
-  overviewSubtitle: {
-    fontSize: 12,
-    lineHeight: 16,
+  overviewPercentBadge: {
+    fontSize: 12.5,
+    fontWeight: '800',
   },
   progressBarTrack: {
-    height: 5,
+    height: 6,
     borderRadius: 3,
-    marginTop: 6,
     overflow: 'hidden',
   },
   progressBarFill: {
@@ -1285,9 +1239,9 @@ const styles = StyleSheet.create({
   },
   filterChip: {
     justifyContent: 'center',
-    minHeight: 44,
+    minHeight: 36,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: radius.pill,
     borderWidth: 1,
   },

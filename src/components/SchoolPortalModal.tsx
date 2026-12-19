@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView, type WebViewNavigation } from 'react-native-webview';
+import { extractAllBookUrls, parseBookUrl } from '../services/bookKitService';
 import { isIOS } from '../theme/platform';
 import { radius, useAppTheme } from '../theme/theme';
 
@@ -22,6 +23,7 @@ type Props = {
   title?: string;
   onClose: () => void;
   idToken?: string;
+  onDetectedBookUrls?: (urls: string[]) => void;
 };
 
 export function SchoolPortalModal({
@@ -30,6 +32,7 @@ export function SchoolPortalModal({
   title,
   onClose,
   idToken,
+  onDetectedBookUrls,
 }: Props) {
   const theme = useAppTheme();
   const isDark = theme.isDark;
@@ -58,22 +61,39 @@ export function SchoolPortalModal({
     }
   })();
 
-  const tokenInjectionScript = idToken
-    ? `
-      (function() {
-        try {
-          window.__STUDENTFLOW_TOKEN__ = ${JSON.stringify(idToken)};
-          if (!sessionStorage.getItem('plus4u_token')) {
-            sessionStorage.setItem('plus4u_token', ${JSON.stringify(idToken)});
-          }
-          if (!localStorage.getItem('plus4u_token')) {
-            localStorage.setItem('plus4u_token', ${JSON.stringify(idToken)});
-          }
-        } catch (e) {}
-      })();
-      true;
-    `
-    : undefined;
+  const tokenInjectionScript = `
+    (function() {
+      try {
+        ${
+          idToken
+            ? `
+        window.__STUDENTFLOW_TOKEN__ = ${JSON.stringify(idToken)};
+        if (!sessionStorage.getItem('plus4u_token')) {
+          sessionStorage.setItem('plus4u_token', ${JSON.stringify(idToken)});
+        }
+        if (!localStorage.getItem('plus4u_token')) {
+          localStorage.setItem('plus4u_token', ${JSON.stringify(idToken)});
+        }`
+            : ''
+        }
+        // Automaticky vyhledá odkazy na uuBookKit na otevřené stránce Unicornu a pošle je do StudentFlow pro offline cache
+        function scanBookKitLinks() {
+          try {
+            var links = Array.prototype.slice.call(document.querySelectorAll('a[href*="uu-bookkit"]')).map(function(a) { return a.href; });
+            if (window.location.href.indexOf('uu-bookkit') !== -1) {
+              links.push(window.location.href);
+            }
+            if (links.length > 0 && window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+              window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'BOOKKIT_URLS', urls: links }));
+            }
+          } catch (err) {}
+        }
+        setTimeout(scanBookKitLinks, 1200);
+        setTimeout(scanBookKitLinks, 3500);
+      } catch (e) {}
+    })();
+    true;
+  `;
 
   return (
     <Modal
@@ -265,7 +285,22 @@ export function SchoolPortalModal({
                 setCanGoForward(nav.canGoForward);
                 if (nav.url) {
                   setCurrentUrl(nav.url);
+                  const parsed = parseBookUrl(nav.url);
+                  if (parsed && onDetectedBookUrls) {
+                    onDetectedBookUrls([parsed.baseUri]);
+                  }
                 }
+              }}
+              onMessage={(event: any) => {
+                try {
+                  const data = JSON.parse(event?.nativeEvent?.data || '{}');
+                  if (data?.type === 'BOOKKIT_URLS' && Array.isArray(data.urls) && onDetectedBookUrls) {
+                    const extracted = extractAllBookUrls(data.urls.join('\n')).map((b) => b.baseUri);
+                    if (extracted.length > 0) {
+                      onDetectedBookUrls(extracted);
+                    }
+                  }
+                } catch {}
               }}
               startInLoadingState={true}
               renderLoading={() => (

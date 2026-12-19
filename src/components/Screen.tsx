@@ -1,14 +1,17 @@
 import type { PropsWithChildren } from 'react';
-import { Platform, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
+import { Platform, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { isIOS, isWeb } from '../theme/platform';
+import { isIOS, isWeb, useResponsiveLayout } from '../theme/platform';
 import { useAppTheme, spacing } from '../theme/theme';
 
-export function Screen({ children }: PropsWithChildren) {
+export function Screen({
+  children,
+  onRefresh,
+  refreshing = false,
+}: PropsWithChildren<{ onRefresh?: () => void; refreshing?: boolean }>) {
   const theme = useAppTheme();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
-  const isDesktop = isWeb && width >= 800;
+  const { isSidebar, isTablet, isMacOS } = useResponsiveLayout();
 
   return (
     <SafeAreaView
@@ -16,19 +19,37 @@ export function Screen({ children }: PropsWithChildren) {
         styles.safe,
         {
           backgroundColor: theme.background,
-          paddingLeft: isDesktop ? 240 : 0,
+          paddingLeft: isSidebar ? 248 : 0,
         },
       ]}
       edges={['top', 'left', 'right']}
     >
+      {/* Top draggable window bar region for macOS Electron */}
+      {isSidebar && isMacOS && (
+        <View
+          style={
+            {
+              position: 'fixed' as any,
+              top: 0,
+              left: 0,
+              right: 0,
+              height: 34,
+              zIndex: 120,
+              WebkitAppRegion: 'drag',
+            } as any
+          }
+          pointerEvents="none"
+        />
+      )}
+
       <ScrollView
         contentContainerStyle={[
           styles.content,
           {
-            paddingHorizontal: isDesktop ? spacing.xl : spacing.md,
-            paddingTop: isDesktop ? 26 : spacing.xs,
-            paddingBottom: isDesktop ? 40 : (isIOS || isWeb ? insets.bottom + 108 : spacing.lg),
-            maxWidth: isDesktop ? 1440 : (isWeb ? 1040 : 760),
+            paddingHorizontal: isSidebar ? 32 : isTablet ? 24 : spacing.md,
+            paddingTop: isSidebar ? 28 : isTablet ? 16 : spacing.xs,
+            paddingBottom: isSidebar ? 44 : (isIOS || isWeb ? insets.bottom + 104 : insets.bottom + 84),
+            maxWidth: isSidebar ? 1380 : isTablet ? 920 : 720,
             alignSelf: 'center',
             width: '100%',
           },
@@ -41,6 +62,16 @@ export function Screen({ children }: PropsWithChildren) {
         removeClippedSubviews={Platform.OS === 'android'}
         overScrollMode={isIOS ? 'always' : 'never'}
         bounces={isIOS}
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={theme.isDark ? '#38BDF8' : '#2563EB'}
+              colors={[theme.isDark ? '#38BDF8' : '#2563EB']}
+            />
+          ) : undefined
+        }
       >
         {children}
       </ScrollView>

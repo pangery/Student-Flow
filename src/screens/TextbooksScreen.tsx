@@ -19,7 +19,7 @@ import { bookKitService, KNOWN_UNICORN_BOOKS, extractAllBookUrls } from '../serv
 import { cleanSubjectName } from '../services/schoolDisplay';
 import { sampleTextbooks } from '../services/sampleTextbooks';
 import { textbookService } from '../services/textbookService';
-import { isIOS } from '../theme/platform';
+import { isIOS, useResponsiveLayout } from '../theme/platform';
 import { colors, getSubjectThemes, radius, useAppTheme } from '../theme/theme';
 import type { CachedTextbookMeta, Textbook } from '../types/models';
 
@@ -29,14 +29,19 @@ type Props = {
   studentSubjects?: any[];
   studentIdentity?: string;
   sessionToken?: string;
+  initialSelectedSubjectId?: string | null;
 };
 
-export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'default', sessionToken }: Props) {
+export function TextbooksScreen({
+  studentSubjects = [],
+  studentIdentity = 'default',
+  sessionToken,
+  initialSelectedSubjectId,
+}: Props) {
   const theme = useAppTheme();
   const isDark = theme.isDark;
   const dynamicThemes = useMemo(() => getSubjectThemes(isDark), [isDark]);
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 900;
+  const { isTwoColumn: isDesktop } = useResponsiveLayout();
 
   const [textbooks, setTextbooks] = useState<Textbook[]>([]);
   const [cachedMeta, setCachedMeta] = useState<Record<string, CachedTextbookMeta>>({});
@@ -77,6 +82,12 @@ export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'defau
     refreshData();
   }, [studentSubjects, studentIdentity]);
 
+  useEffect(() => {
+    if (initialSelectedSubjectId) {
+      setSelectedSubjectId(initialSelectedSubjectId);
+    }
+  }, [initialSelectedSubjectId]);
+
   const handleToggleOfflineMode = async (offline: boolean) => {
     setIsOfflineMode(offline);
     await textbookService.setIsOnline(!offline);
@@ -92,11 +103,20 @@ export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'defau
     }
     setIsAutoCaching(true);
     try {
+      // 1. Nejprve stáhneme a aktualizujeme reálné uuBookKit učebnice z Unicorn serveru s tokenem studenta
+      const realSync = await bookKitService.syncAndCacheRealBooks(
+        [],
+        sessionToken,
+        studentIdentity,
+        studentSubjects,
+        true
+      );
+      // 2. Poté zabezpečeně uložíme do offline cache všechny knihy zapsaných předmětů
       const res = await textbookService.runAutoCacheForEnrolledSubjects(studentSubjects, studentIdentity);
       await refreshData();
       Alert.alert(
         'Offline příprava dokončena',
-        `Nové staženo: ${res.newlyCached} | Již uloženo: ${res.alreadyCached} | Integrita ověřena.`
+        `Reálné uuBookKit knihy synchronizovány: ${realSync.synced} | Nově staženo: ${res.newlyCached} | Již uloženo: ${res.alreadyCached}`
       );
     } catch {
       Alert.alert('Chyba', 'Uložení učebnic se nezdařilo.');
@@ -114,13 +134,27 @@ export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'defau
       return;
     }
     setDownloadingId(book.id);
-    setTimeout(async () => {
-      const ok = await textbookService.downloadForOffline(book.id, studentIdentity, studentSubjects);
-      setDownloadingId(null);
-      if (ok) {
-        await refreshData();
+    try {
+      // Pokud jde o reálnou uuBookKit učebnici (uubook_<awid>), stáhneme z Plus4U všechny její reálné kapitoly
+      if (book.id.startsWith('uubook_')) {
+        const awid = book.id.replace(/^uubook_/, '');
+        const freshBook = await bookKitService.fetchCompleteBook(awid, sessionToken);
+        freshBook.subjectId = book.subjectId || freshBook.subjectId;
+        freshBook.subjectName = book.subjectName || freshBook.subjectName;
+        freshBook.code = book.code || freshBook.code;
+        freshBook.isEnrolled = book.isEnrolled;
+        await textbookService.saveImportedBook(freshBook, studentIdentity);
+      } else {
+        await textbookService.downloadForOffline(book.id, studentIdentity, studentSubjects);
       }
-    }, 400);
+      await refreshData();
+    } catch {
+      // Pokud síťové obnovení uuBookKit selže, uložíme aktuální stav knihy do offline cache
+      await textbookService.downloadForOffline(book.id, studentIdentity, studentSubjects);
+      await refreshData();
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
   const handleRemove = async (book: Textbook) => {
@@ -142,7 +176,32 @@ export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'defau
   };
 
   const handleOpenReader = async (book: Textbook) => {
-    const result = await textbookService.loadTextbookForReading(book.id, studentIdentity, studentSubjects);
+    let result = await textbookService.loadTextbookForReading(book.id, studentIdentity, studentSubjects);
+
+    // Pokud jde o reálnou uuBookKit knihu, která ještě nemá plně stažené kapitoly, a jsme online, stáhneme ji a zacachujeme
+    if (
+      !isOfflineMode &&
+      book.id.startsWith('uubook_') &&
+      (!result || !result.fromCache || result.textbook.chapters.length <= 1)
+    ) {
+      setDownloadingId(book.id);
+      try {
+        const awid = book.id.replace(/^uubook_/, '');
+        const freshBook = await bookKitService.fetchCompleteBook(awid, sessionToken);
+        freshBook.subjectId = book.subjectId || freshBook.subjectId;
+        freshBook.subjectName = book.subjectName || freshBook.subjectName;
+        freshBook.code = book.code || freshBook.code;
+        freshBook.isEnrolled = book.isEnrolled;
+        await textbookService.saveImportedBook(freshBook, studentIdentity);
+        await refreshData();
+        result = await textbookService.loadTextbookForReading(book.id, studentIdentity, studentSubjects);
+      } catch {
+        // Fallback na již uloženou verzi v případě výpadku spojení
+      } finally {
+        setDownloadingId(null);
+      }
+    }
+
     if (!result) {
       Alert.alert(
         'Kniha není stažena',
@@ -407,116 +466,112 @@ export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'defau
   }
 
   return (
-    <Screen>
-      {/* Everyday Header */}
-      <View style={styles.header}>
-        <Text style={[styles.headerEyebrow, { color: isDark ? '#38BDF8' : '#2563EB' }]}>
-          STUDIJNÍ MATERIÁLY
-        </Text>
-        <Text style={[styles.headerTitle, { color: theme.text }]}>Učebnice</Text>
-      </View>
+    <Screen onRefresh={refreshData} refreshing={isAutoCaching}>
+      {/* Clean Header with Offline Pill & Actions */}
+      <View style={styles.headerRow}>
+        <View style={styles.header}>
+          <Text style={[styles.headerEyebrow, { color: isDark ? '#38BDF8' : '#2563EB' }]}>
+            STUDIJNÍ MATERIÁLY
+          </Text>
+          <Text style={[styles.headerTitle, { color: theme.text }]}>Učebnice</Text>
+        </View>
 
-      {/* Everyday Offline Switch Row */}
-      <View
-        style={[
-          styles.switchRow,
-          {
-            backgroundColor: theme.surface,
-            borderColor: theme.border,
-            shadowColor: theme.cardShadow,
-            shadowOpacity: theme.cardShadowOpacity,
-          },
-        ]}
-      >
-        <View style={styles.switchInfo}>
-          <View style={styles.switchTitleRow}>
+        <View style={styles.headerActionsRow}>
+          <Pressable
+            onPress={() => handleToggleOfflineMode(!isOfflineMode)}
+            style={({ pressed }) => [
+              styles.offlineTogglePill,
+              {
+                backgroundColor: isOfflineMode
+                  ? isDark
+                    ? 'rgba(245, 158, 11, 0.16)'
+                    : '#FFFBEB'
+                  : theme.surface,
+                borderColor: isOfflineMode
+                  ? isDark
+                    ? 'rgba(245, 158, 11, 0.4)'
+                    : '#FDE68A'
+                  : theme.border,
+              },
+              pressed && { opacity: 0.75 },
+            ]}
+          >
             <Ionicons
-              name={isOfflineMode ? 'airplane-outline' : 'cloud-done-outline'}
-              size={17}
+              name={isOfflineMode ? 'airplane' : 'cloud-done-outline'}
+              size={14}
               color={isOfflineMode ? '#F59E0B' : '#10B981'}
             />
-            <Text style={[styles.switchTitle, { color: theme.text }]}>
-              {isOfflineMode ? 'Offline mód (bez internetu)' : 'Online synchronizace'}
+            <Text
+              style={[
+                styles.offlineToggleText,
+                {
+                  color: isOfflineMode
+                    ? isDark
+                      ? '#FBBF24'
+                      : '#B45309'
+                    : theme.text,
+                },
+              ]}
+            >
+              {isOfflineMode ? 'Offline mód' : 'Online'}
             </Text>
-          </View>
-          <Text style={[styles.switchDesc, { color: theme.secondary }]}>
-            {isOfflineMode
-              ? 'Pracuješ pouze se staženými knihami v paměti zařízení.'
-              : 'Připojeno k portálu. Můžeš číst i stahovat nové knihy.'}
-          </Text>
-        </View>
+          </Pressable>
 
-        <Switch
-          value={isOfflineMode}
-          onValueChange={handleToggleOfflineMode}
-          trackColor={{ false: isDark ? '#1E293B' : '#E2E8F0', true: '#D97706' }}
-          thumbColor={isOfflineMode ? '#F59E0B' : '#FFFFFF'}
-        />
-      </View>
-
-      {/* Storage info strip */}
-      <View style={styles.storageBar}>
-        <View style={styles.storageLeft}>
-          <Ionicons
-            name="phone-portrait-outline"
-            size={14}
-            color={isDark ? '#38BDF8' : '#2563EB'}
-          />
-          <Text style={[styles.storageText, { color: theme.secondary }]}>
-            Paměť:{' '}
-            <Text style={{ fontWeight: '700', color: theme.text }}>
-              {cachedCount} ze {textbooks.length} knih
-            </Text>{' '}
-            ({totalCachedMb} MB)
-          </Text>
-        </View>
-
-        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <Pressable
             onPress={() => {
               setImportModalVisible(true);
               setImportError(null);
               setImportProgress(null);
             }}
-            hitSlop={8}
-            style={[
-              styles.clearBtn,
+            style={({ pressed }) => [
+              styles.importTopBtn,
               {
-                borderColor: isDark ? 'rgba(56, 189, 248, 0.4)' : '#2563EB',
-                backgroundColor: isDark ? 'rgba(56, 189, 248, 0.12)' : 'rgba(37, 99, 235, 0.08)',
+                backgroundColor: isDark ? '#2563EB' : '#0F172A',
               },
+              pressed && { opacity: 0.85 },
             ]}
           >
-            <Ionicons
-              name="cloud-download-outline"
-              size={13}
-              color={isDark ? '#38BDF8' : '#2563EB'}
-            />
-            <Text
-              style={[
-                styles.clearText,
-                { color: isDark ? '#38BDF8' : '#2563EB', fontWeight: '700' },
-              ]}
-            >
-              Import z uuBookKit
-            </Text>
+            <Ionicons name="cloud-download-outline" size={15} color="#FFFFFF" />
+            <Text style={styles.importTopBtnText}>Import uuBookKit</Text>
           </Pressable>
+        </View>
+      </View>
 
+      {/* Compact Storage & Quick Sync Strip */}
+      <View
+        style={[
+          styles.storageCard,
+          {
+            backgroundColor: theme.surface,
+            borderColor: theme.border,
+          },
+        ]}
+      >
+        <View style={styles.storageLeft}>
+          <Ionicons
+            name="folder-open-outline"
+            size={15}
+            color={isDark ? '#38BDF8' : '#2563EB'}
+          />
+          <Text style={[styles.storageText, { color: theme.secondary }]}>
+            V paměti:{' '}
+            <Text style={{ fontWeight: '700', color: theme.text }}>
+              {cachedCount}/{textbooks.length} knih
+            </Text>{' '}
+            ({totalCachedMb} MB)
+          </Text>
+        </View>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           {enrolledCount > 0 && (
             <Pressable
               onPress={handleAutoCacheEnrolled}
               disabled={isAutoCaching}
               hitSlop={8}
-              style={[
-                styles.clearBtn,
-                {
-                  borderColor: isDark ? '#38BDF8' : '#2563EB',
-                  backgroundColor: isDark ? 'rgba(56, 189, 248, 0.1)' : 'rgba(37, 99, 235, 0.08)',
-                },
-              ]}
+              style={styles.clearBtn}
             >
               <Ionicons
-                name="shield-checkmark-outline"
+                name="download-outline"
                 size={13}
                 color={isDark ? '#38BDF8' : '#2563EB'}
               />
@@ -526,7 +581,7 @@ export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'defau
                   { color: isDark ? '#38BDF8' : '#2563EB' },
                 ]}
               >
-                {isAutoCaching ? 'Zabezpečuji...' : 'Stáhnout semestr'}
+                {isAutoCaching ? 'Stahuji...' : 'Stáhnout semestr'}
               </Text>
             </Pressable>
           )}
@@ -554,7 +609,7 @@ export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'defau
               style={styles.clearBtn}
             >
               <Ionicons name="trash-outline" size={13} color="#EF4444" />
-              <Text style={styles.clearText}>Vymazat</Text>
+              <Text style={styles.clearText}>Smazat</Text>
             </Pressable>
           )}
         </View>
@@ -585,117 +640,48 @@ export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'defau
         )}
       </View>
 
-      {/* Filter Tabs */}
-      <View style={styles.filterRow}>
-        <Pressable
-          onPress={() => setActiveFilter('all')}
-          style={[
-            styles.filterChip,
-            {
-              backgroundColor:
-                activeFilter === 'all'
-                  ? isDark
-                    ? '#2563EB'
-                    : '#0F172A'
-                  : isDark
-                  ? 'rgba(255,255,255,0.06)'
-                  : '#F1F5F9',
-              borderColor: theme.border,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.filterText,
-              { color: activeFilter === 'all' ? '#FFFFFF' : theme.secondary },
-            ]}
-          >
-            Všechny ({textbooks.length})
-          </Text>
-        </Pressable>
-
-        {enrolledCount > 0 && (
-          <Pressable
-            onPress={() => setActiveFilter('enrolled')}
-            style={[
-              styles.filterChip,
-              {
-                backgroundColor:
-                  activeFilter === 'enrolled'
-                    ? isDark
-                      ? '#2563EB'
-                      : '#0F172A'
-                    : isDark
-                    ? 'rgba(255,255,255,0.06)'
-                    : '#F1F5F9',
-                borderColor: theme.border,
-              },
-            ]}
-          >
-            <Text
+      {/* Unified Segmented Filter Tabs */}
+      <View
+        style={[
+          styles.segmentedFilterBar,
+          {
+            backgroundColor: theme.surface,
+            borderColor: theme.border,
+          },
+        ]}
+      >
+        {(
+          [
+            ['all', `Vše (${textbooks.length})`],
+            ...(enrolledCount > 0 ? [['enrolled', `Předměty (${enrolledCount})`] as const] : []),
+            ['cached', `Offline (${cachedCount})`],
+            ['available', `Ke stažení (${textbooks.length - cachedCount})`],
+          ] as ReadonlyArray<readonly [FilterType, string]>
+        ).map(([key, label]) => {
+          const active = activeFilter === key;
+          return (
+            <Pressable
+              key={key}
+              onPress={() => setActiveFilter(key)}
               style={[
-                styles.filterText,
-                { color: activeFilter === 'enrolled' ? '#FFFFFF' : theme.secondary },
+                styles.segmentItem,
+                active && {
+                  backgroundColor: isDark ? '#2563EB' : '#0F172A',
+                },
               ]}
             >
-              Moje předměty ({enrolledCount})
-            </Text>
-          </Pressable>
-        )}
-
-        <Pressable
-          onPress={() => setActiveFilter('cached')}
-          style={[
-            styles.filterChip,
-            {
-              backgroundColor:
-                activeFilter === 'cached'
-                  ? isDark
-                    ? '#2563EB'
-                    : '#0F172A'
-                  : isDark
-                  ? 'rgba(255,255,255,0.06)'
-                  : '#F1F5F9',
-              borderColor: theme.border,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.filterText,
-              { color: activeFilter === 'cached' ? '#FFFFFF' : theme.secondary },
-            ]}
-          >
-            V paměti ({cachedCount})
-          </Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => setActiveFilter('available')}
-          style={[
-            styles.filterChip,
-            {
-              backgroundColor:
-                activeFilter === 'available'
-                  ? isDark
-                    ? '#2563EB'
-                    : '#0F172A'
-                  : isDark
-                  ? 'rgba(255,255,255,0.06)'
-                  : '#F1F5F9',
-              borderColor: theme.border,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.filterText,
-              { color: activeFilter === 'available' ? '#FFFFFF' : theme.secondary },
-            ]}
-          >
-            Ke stažení ({textbooks.length - cachedCount})
-          </Text>
-        </Pressable>
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.segmentItemText,
+                  { color: active ? '#FFFFFF' : theme.secondary },
+                ]}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
       {/* Books List (Responzivní mřížka na desktopu) */}
@@ -1470,9 +1456,47 @@ export function TextbooksScreen({ studentSubjects = [], studentIdentity = 'defau
 }
 
 const styles = StyleSheet.create({
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginBottom: 4,
+  },
   header: {
     gap: 2,
-    marginBottom: 4,
+  },
+  headerActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  offlineTogglePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  offlineToggleText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  importTopBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+  },
+  importTopBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
   headerEyebrow: {
     fontSize: 11,
@@ -1486,57 +1510,26 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     letterSpacing: isIOS ? -0.5 : 0,
   },
-  switchRow: {
-    gap: 8,
+  storageCard: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderRadius: radius.medium,
-    padding: 16,
-    borderWidth: 1,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 3,
-    marginTop: 2,
-  },
-  switchInfo: {
-    minWidth: 0,
-    flex: 1,
-    paddingRight: 16,
-    gap: 4,
-  },
-  switchTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  switchTitle: {
-    flexShrink: 1,
-    fontSize: 14.5,
-    fontWeight: '700',
-  },
-  switchDesc: {
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  storageBar: {
-    gap: 12,
     flexWrap: 'wrap',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 4,
-    marginTop: 8,
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: radius.medium,
+    borderWidth: 1,
   },
   storageLeft: {
     flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   storageText: {
     flexShrink: 1,
-    fontSize: 12,
+    fontSize: 12.5,
   },
   clearBtn: {
     flexDirection: 'row',
@@ -1544,7 +1537,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   clearText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
     color: '#EF4444',
   },
@@ -1556,7 +1549,7 @@ const styles = StyleSheet.create({
     paddingVertical: isIOS ? 10 : 8,
     borderRadius: radius.medium,
     borderWidth: 1,
-    marginTop: 6,
+    marginTop: 2,
   },
   searchInput: {
     minHeight: 28,
@@ -1565,22 +1558,24 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     padding: 0,
   },
-  filterRow: {
-    flexWrap: 'wrap',
+  segmentedFilterBar: {
     flexDirection: 'row',
-    gap: 8,
-    marginTop: 2,
-  },
-  filterChip: {
-    justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
+    alignItems: 'center',
+    borderRadius: 12,
     borderWidth: 1,
+    padding: 3,
+    gap: 3,
   },
-  filterText: {
-    fontSize: 12,
+  segmentItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 7,
+    paddingHorizontal: 6,
+    borderRadius: 9,
+  },
+  segmentItemText: {
+    fontSize: 11.5,
     fontWeight: '700',
   },
   subjectFilterScroll: {

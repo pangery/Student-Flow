@@ -2,12 +2,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { cleanSubjectName, deadlineLabel } from '../services/schoolDisplay';
-import { filterCurrentSemesterTasks, getSemesterForDate } from '../services/semester';
+import { cleanSubjectName, deadlineLabel, isPureTask, isRealExamOrTest } from '../services/schoolDisplay';
+import {
+  filterCurrentSemesterExams,
+  filterCurrentSemesterTasks,
+  getSemesterForDate,
+} from '../services/semester';
 import { Screen } from '../components/Screen';
 import { textbookService } from '../services/textbookService';
-import { isIOS } from '../theme/platform';
-import { getSubjectThemes, radius, spacing, useAppTheme } from '../theme/theme';
+import { isIOS, useResponsiveLayout } from '../theme/platform';
+import { getSubjectThemes, radius, spacing, useAppTheme, useThemeMode } from '../theme/theme';
 import type { StudentData } from '../types/models';
 
 type Props = {
@@ -24,6 +28,11 @@ type Props = {
   onOpenSourceUrl?: (url: string, title?: string) => void;
   sessionExpired?: boolean;
   onRenewLogin?: () => void;
+  onOpenSearch?: () => void;
+  onOpenSettings?: () => void;
+  onOpenSubjectHub?: (subjectName: string) => void;
+  onLoadDemoData?: () => void;
+  isDemoMode?: boolean;
 };
 
 export function DashboardScreen({
@@ -40,10 +49,44 @@ export function DashboardScreen({
   onOpenSourceUrl,
   sessionExpired,
   onRenewLogin,
+  onOpenSearch,
+  onOpenSettings,
+  onOpenSubjectHub,
+  onLoadDemoData,
+  isDemoMode,
 }: Props) {
   const theme = useAppTheme();
   const isDark = theme.isDark;
+  const { mode: themeMode, cycleMode } = useThemeMode();
   const dynamicThemes = useMemo(() => getSubjectThemes(isDark), [isDark]);
+
+  // Live clock ticking every 60 seconds so ongoing class progress & countdown stay fresh
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Přehled pokroku po jednotlivých předmětech pro Hub předmětů
+  const subjectProgressList = useMemo(() => {
+    const map = new Map<string, { name: string; total: number; done: number }>();
+    for (const sub of data.subjects) {
+      const name = cleanSubjectName(sub.name);
+      const key = name.toLowerCase();
+      if (!map.has(key)) map.set(key, { name, total: 0, done: 0 });
+    }
+    for (const t of data.tasks.filter(isPureTask)) {
+      const name = cleanSubjectName(t.subjectName || 'Ostatní');
+      const key = name.toLowerCase();
+      const entry = map.get(key) ?? { name, total: 0, done: 0 };
+      entry.total += 1;
+      if (t.isCompleted) entry.done += 1;
+      map.set(key, entry);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => (b.total - b.done) - (a.total - a.done) || b.total - a.total || a.name.localeCompare(b.name))
+      .slice(0, 8);
+  }, [data.subjects, data.tasks]);
 
   const currentSemester = useMemo(() => getSemesterForDate(), []);
   const semesterTasks = useMemo(
@@ -59,7 +102,20 @@ export function DashboardScreen({
     [activeTasks]
   );
 
-  const now = useMemo(() => new Date(), []);
+  const upcomingExams = useMemo(() => {
+    return filterCurrentSemesterExams((data.exams ?? []).filter(isRealExamOrTest), currentSemester)
+      .filter((e) => !e.isCompleted)
+      .sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
+  }, [data.exams, currentSemester]);
+
+  const nextExam = upcomingExams[0];
+  const nextExamDays = useMemo(() => {
+    if (!nextExam?.date) return undefined;
+    const examTime = new Date(nextExam.date).setHours(0, 0, 0, 0);
+    const todayTime = new Date(now).setHours(0, 0, 0, 0);
+    return Math.ceil((examTime - todayTime) / 86400000);
+  }, [nextExam, now]);
+
   const today = useMemo(() => now.getDay() + 1, [now]);
   const currentMinutes = useMemo(() => now.getHours() * 60 + now.getMinutes(), [now]);
   const currentHour = useMemo(() => now.getHours(), [now]);
@@ -108,56 +164,40 @@ export function DashboardScreen({
     .slice(0, 2)
     .toUpperCase();
 
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 1024;
+  const { isTwoColumn: isDesktop } = useResponsiveLayout();
+  const hasAnyData =
+    data.subjects.length > 0 || data.tasks.length > 0 || (data.exams?.length ?? 0) > 0;
 
   return (
-    <Screen>
+    <Screen onRefresh={connected ? onSyncDiary : undefined} refreshing={Boolean(isSyncing)}>
       <View style={isDesktop ? styles.desktopTwoColContainer : undefined}>
         {/* Levý sloupec (Hero + Dnešní výuka) */}
         <View style={isDesktop ? styles.desktopLeftCol : undefined}>
           {/* Karta studenta a dnešní přehled */}
-      <LinearGradient
-        colors={
-          isDark
-            ? ['#0B132B', '#111E38', '#16284D']
-            : ['#FFFFFF', '#F8FAFC', '#F1F5F9']
-        }
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
+      <View
         style={[
           styles.heroCard,
           {
             backgroundColor: theme.surface,
-            borderColor: isDark ? 'rgba(56,189,248,0.22)' : 'rgba(15,23,42,0.08)',
+            borderColor: theme.border,
             shadowColor: theme.cardShadow,
             shadowOpacity: theme.cardShadowOpacity,
           },
         ]}
       >
         {/* Top Profile & Connection Bar */}
-        <View
-          style={[
-            styles.heroTopBar,
-            isDesktop && {
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-            },
-          ]}
-        >
+        <View style={styles.heroTopBar}>
           <View style={styles.profileGroup}>
             <View
               style={[
                 styles.avatarWrap,
                 {
-                  backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : '#EFF6FF',
-                  borderColor: isDark ? 'rgba(255,255,255,0.2)' : '#BFDBFE',
+                  backgroundColor: isDark ? 'rgba(56,189,248,0.14)' : '#EFF6FF',
+                  borderColor: isDark ? 'rgba(56,189,248,0.3)' : '#BFDBFE',
                 },
               ]}
             >
-              <Text style={[styles.avatarInitials, { color: isDark ? '#FFFFFF' : '#2563EB' }]}>
+              <Text style={[styles.avatarInitials, { color: isDark ? '#38BDF8' : '#2563EB' }]}>
                 {displayInitials}
               </Text>
             </View>
@@ -166,12 +206,90 @@ export function DashboardScreen({
                 {displayName}
               </Text>
               <Text style={[styles.profileSub, { color: theme.secondary }]} numberOfLines={1}>
-                {data.uuIdentity ? `ID: ${data.uuIdentity} · StudentFlow` : 'StudentFlow'}
+                {data.uuIdentity
+                  ? `ID: ${data.uuIdentity}`
+                  : isDemoMode
+                  ? 'Ukázkový režim · StudentFlow'
+                  : 'StudentFlow'}
+                {data.lastSyncedAt ? ` · Sync ${data.lastSyncedAt}` : ''}
               </Text>
             </View>
           </View>
 
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            {Boolean(onOpenSearch) && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Rychlé hledání v aplikaci"
+                onPress={onOpenSearch}
+                hitSlop={8}
+                style={({ pressed }) => [
+                  styles.syncIconBtn,
+                  {
+                    backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9',
+                    borderColor: theme.border,
+                  },
+                  pressed && { opacity: 0.7 },
+                ]}
+              >
+                <Ionicons
+                  name="search-outline"
+                  size={15}
+                  color={theme.text}
+                />
+              </Pressable>
+            )}
+
+            {Boolean(onOpenSettings) && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Otevřít nastavení"
+                onPress={onOpenSettings}
+                hitSlop={8}
+                style={({ pressed }) => [
+                  styles.syncIconBtn,
+                  {
+                    backgroundColor: isDark ? 'rgba(56,189,248,0.12)' : '#EFF6FF',
+                    borderColor: isDark ? 'rgba(56,189,248,0.28)' : '#BFDBFE',
+                  },
+                  pressed && { opacity: 0.7 },
+                ]}
+              >
+                <Ionicons
+                  name="settings-outline"
+                  size={17}
+                  color={isDark ? '#38BDF8' : '#2563EB'}
+                />
+              </Pressable>
+            )}
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Přepnout vzhled (${themeMode})`}
+              onPress={cycleMode}
+              hitSlop={8}
+              style={({ pressed }) => [
+                styles.syncIconBtn,
+                {
+                  backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9',
+                  borderColor: theme.border,
+                },
+                pressed && { opacity: 0.7 },
+              ]}
+            >
+              <Ionicons
+                name={
+                  themeMode === 'system'
+                    ? 'contrast-outline'
+                    : themeMode === 'dark'
+                    ? 'moon-outline'
+                    : 'sunny-outline'
+                }
+                size={15}
+                color={theme.text}
+              />
+            </Pressable>
+
             {connected && Boolean(onSyncDiary) && (
               <Pressable
                 accessibilityRole="button"
@@ -182,7 +300,7 @@ export function DashboardScreen({
                 style={({ pressed }) => [
                   styles.syncIconBtn,
                   {
-                    backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F1F5F9',
+                    backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9',
                     borderColor: theme.border,
                   },
                   pressed && { opacity: 0.7 },
@@ -190,7 +308,7 @@ export function DashboardScreen({
               >
                 <Ionicons
                   name={isSyncing ? 'refresh' : 'sync-outline'}
-                  size={16}
+                  size={15}
                   color={isDark ? '#38BDF8' : '#2563EB'}
                 />
               </Pressable>
@@ -215,10 +333,10 @@ export function DashboardScreen({
               <Text
                 style={[
                   styles.authPillLabel,
-                  connected ? styles.authTextGreen : sessionExpired ? styles.authTextAmber : styles.authTextAmber,
+                  connected ? styles.authTextGreen : styles.authTextAmber,
                 ]}
               >
-                {isSyncing ? 'Synchronizuji...' : connected ? 'Plus4U aktivní' : sessionExpired ? 'Relace vypršela' : 'Připojit účet'}
+                {isSyncing ? 'Sync...' : connected ? 'Plus4U' : sessionExpired ? 'Obnovit' : 'Připojit'}
               </Text>
             </Pressable>
           </View>
@@ -277,30 +395,32 @@ export function DashboardScreen({
           </Text>
         </View>
 
-        {/* 3 Translucent Metric Glass Tiles */}
+        {/* 3 Clean Metric Tiles */}
         <View style={styles.glassTilesRow}>
           <Pressable
             onPress={() => onNavigateToTab?.('Rozvrh')}
             style={({ pressed }) => [
               styles.glassTile,
               {
-                backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#FFFFFF',
+                backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
                 borderColor: theme.border,
               },
-              pressed && { opacity: 0.8 },
+              pressed && { opacity: 0.75 },
             ]}
           >
-            <View
-              style={[
-                styles.tileIconCircle,
-                { backgroundColor: isDark ? 'rgba(56,189,248,0.18)' : '#EFF6FF' },
-              ]}
-            >
-              <Ionicons name="time-outline" size={16} color={isDark ? '#38BDF8' : '#2563EB'} />
+            <View style={styles.tileTopRow}>
+              <View
+                style={[
+                  styles.tileIconCircle,
+                  { backgroundColor: isDark ? 'rgba(56,189,248,0.14)' : '#EFF6FF' },
+                ]}
+              >
+                <Ionicons name="calendar-outline" size={14} color={isDark ? '#38BDF8' : '#2563EB'} />
+              </View>
+              <Text style={[styles.tileNumber, { color: theme.text }]}>{todaySubjects.length}</Text>
             </View>
-            <Text style={[styles.tileNumber, { color: theme.text }]}>{todaySubjects.length}</Text>
-            <Text style={[styles.tileLabel, { color: theme.secondary }]}>
-              {todaySubjects.length === 1 ? 'hodina dnes' : 'hodiny dnes'}
+            <Text style={[styles.tileLabel, { color: theme.secondary }]} numberOfLines={1}>
+              {todaySubjects.length === 1 ? 'Hodina dnes' : 'Hodiny dnes'}
             </Text>
           </Pressable>
 
@@ -309,23 +429,25 @@ export function DashboardScreen({
             style={({ pressed }) => [
               styles.glassTile,
               {
-                backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#FFFFFF',
+                backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
                 borderColor: theme.border,
               },
-              pressed && { opacity: 0.8 },
+              pressed && { opacity: 0.75 },
             ]}
           >
-            <View
-              style={[
-                styles.tileIconCircle,
-                { backgroundColor: isDark ? 'rgba(192,132,252,0.18)' : '#F5F3FF' },
-              ]}
-            >
-              <Ionicons name="checkbox-outline" size={16} color={isDark ? '#C084FC' : '#7C3AED'} />
+            <View style={styles.tileTopRow}>
+              <View
+                style={[
+                  styles.tileIconCircle,
+                  { backgroundColor: isDark ? 'rgba(192,132,252,0.14)' : '#F5F3FF' },
+                ]}
+              >
+                <Ionicons name="checkbox-outline" size={14} color={isDark ? '#C084FC' : '#7C3AED'} />
+              </View>
+              <Text style={[styles.tileNumber, { color: theme.text }]}>{activeTasks.length}</Text>
             </View>
-            <Text style={[styles.tileNumber, { color: theme.text }]}>{activeTasks.length}</Text>
-            <Text style={[styles.tileLabel, { color: theme.secondary }]}>
-              {activeTasks.length === 1 ? 'úkol zbývá' : 'úkoly zbývají'}
+            <Text style={[styles.tileLabel, { color: theme.secondary }]} numberOfLines={1}>
+              {activeTasks.length === 1 ? 'Aktivní úkol' : 'Aktivní úkoly'}
             </Text>
           </Pressable>
 
@@ -334,29 +456,64 @@ export function DashboardScreen({
             style={({ pressed }) => [
               styles.glassTile,
               {
-                backgroundColor: isDark ? 'rgba(16,185,129,0.08)' : '#F0FDF4',
-                borderColor: isDark ? 'rgba(16,185,129,0.2)' : '#BBF7D0',
+                backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                borderColor: theme.border,
               },
-              pressed && { opacity: 0.8 },
+              pressed && { opacity: 0.75 },
             ]}
           >
-            <View
-              style={[
-                styles.tileIconCircle,
-                { backgroundColor: isDark ? 'rgba(52,211,153,0.2)' : '#DCFCE7' },
-              ]}
-            >
-              <Ionicons name="book-outline" size={16} color={isDark ? '#34D399' : '#059669'} />
+            <View style={styles.tileTopRow}>
+              <View
+                style={[
+                  styles.tileIconCircle,
+                  { backgroundColor: isDark ? 'rgba(52,211,153,0.14)' : '#ECFDF5' },
+                ]}
+              >
+                <Ionicons name="book-outline" size={14} color={isDark ? '#34D399' : '#059669'} />
+              </View>
+              <Text style={[styles.tileNumber, { color: theme.text }]}>
+                {cachedBooksCount}
+              </Text>
             </View>
-            <Text style={[styles.tileNumber, { color: isDark ? '#34D399' : '#059669' }]}>
-              {cachedBooksCount}
-            </Text>
-            <Text style={[styles.tileLabel, { color: isDark ? '#34D399' : '#059669' }]}>
-              offline knihy
+            <Text style={[styles.tileLabel, { color: theme.secondary }]} numberOfLines={1}>
+              Offline knihy
             </Text>
           </Pressable>
         </View>
-      </LinearGradient>
+
+        {/* Demo Mode Callout when logged out & empty */}
+        {!connected && !hasAnyData && Boolean(onLoadDemoData) && (
+          <View
+            style={[
+              styles.demoBanner,
+              {
+                backgroundColor: isDark ? 'rgba(56,189,248,0.08)' : '#F0F9FF',
+                borderColor: isDark ? 'rgba(56,189,248,0.22)' : '#BAE6FD',
+              },
+            ]}
+          >
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={[styles.demoBannerTitle, { color: theme.text }]}>
+                Chceš si aplikaci nejdřív vyzkoušet?
+              </Text>
+              <Text style={[styles.demoBannerSub, { color: theme.secondary }]}>
+                Načti ukázkový rozvrh, úkoly a zkoušky bez přihlášení k Plus4U.
+              </Text>
+            </View>
+            <Pressable
+              onPress={onLoadDemoData}
+              style={({ pressed }) => [
+                styles.demoBannerBtn,
+                { backgroundColor: isDark ? '#0284C7' : '#2563EB' },
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              <Ionicons name="sparkles" size={13} color="#FFFFFF" />
+              <Text style={styles.demoBannerBtnText}>Ukázková data</Text>
+            </Pressable>
+          </View>
+        )}
+      </View>
 
           {/* Ongoing lesson banner if currently happening */}
       {ongoingSubject && (
@@ -413,18 +570,11 @@ export function DashboardScreen({
           {/* Today Schedule Timeline */}
       <View style={styles.sectionWrap}>
         <View style={styles.sectionHeader}>
-          <View style={styles.sectionHeaderTitleGroup}>
-            <View style={[styles.sectionIconGlow, { backgroundColor: isDark ? 'rgba(56, 189, 248, 0.15)' : '#EFF6FF' }]}>
-              <Ionicons name="calendar" size={16} color={isDark ? '#38BDF8' : '#2563EB'} />
-            </View>
-            <Text style={[styles.sectionHeaderTitle, { color: theme.text }]}>Dnešní výuka</Text>
-          </View>
+          <Text style={[styles.sectionHeaderTitle, { color: theme.text }]}>Dnešní výuka</Text>
           <Pressable onPress={() => onNavigateToTab?.('Rozvrh')} hitSlop={6}>
-            <View style={[styles.badgePill, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0', borderColor: theme.border }]}>
-              <Text style={[styles.badgePillText, { color: theme.secondary }]}>
-                {todaySubjects.length ? `${todaySubjects.length} ${todaySubjects.length === 1 ? 'předmět' : 'předměty'}` : 'Dnes volno'}
-              </Text>
-            </View>
+            <Text style={[styles.sectionActionLink, { color: isDark ? '#38BDF8' : '#2563EB' }]}>
+              {todaySubjects.length ? `Rozvrh (${todaySubjects.length}) →` : 'Celý rozvrh →'}
+            </Text>
           </Pressable>
         </View>
 
@@ -520,51 +670,16 @@ export function DashboardScreen({
       </View>
         </View>
 
-        {/* Pravý sloupec (Rychlé akce + Úkoly + Učebnice + Notifikace) */}
-        <View style={isDesktop ? styles.desktopRightCol : undefined}>
-          {/* Quick Access Shortcut Pills */}
-      <View style={styles.quickShortcutsRow}>
-        {[
-          { label: 'Rozvrh', icon: 'calendar-outline', tab: 'Rozvrh', color: isDark ? '#38BDF8' : '#2563EB' },
-          { label: 'Úkoly', icon: 'checkbox-outline', tab: 'Úkoly', color: isDark ? '#C084FC' : '#7C3AED' },
-          { label: 'Učebnice', icon: 'book-outline', tab: 'Učebnice', color: isDark ? '#34D399' : '#059669' },
-          { label: 'Zkoušky', icon: 'ribbon-outline', tab: 'Zkouška', color: isDark ? '#F59E0B' : '#D97706' },
-        ].map((s) => (
-          <Pressable
-            key={s.label}
-            onPress={() => onNavigateToTab?.(s.tab)}
-            style={({ pressed }) => [
-              styles.shortcutBtn,
-              {
-                backgroundColor: theme.surface,
-                borderColor: theme.border,
-                shadowColor: theme.cardShadow,
-                shadowOpacity: theme.cardShadowOpacity,
-              },
-              pressed && { opacity: 0.8, transform: [{ scale: 0.97 }] },
-            ]}
-          >
-            <View style={[styles.shortcutIconWrap, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9' }]}>
-              <Ionicons name={s.icon as any} size={15} color={s.color} />
-            </View>
-            <Text style={[styles.shortcutLabel, { color: theme.text }]}>{s.label}</Text>
-          </Pressable>
-        ))}
-      </View>
-
+        {/* Pravý sloupec (Úkoly + Učebnice + Notifikace) */}
+        <View style={isDesktop ? styles.desktopRightCol : styles.mobileRightCol}>
           {/* Upcoming Deadline Card with interactive checkbox */}
       <View style={styles.sectionWrap}>
         <View style={styles.sectionHeader}>
-          <View style={styles.sectionHeaderTitleGroup}>
-            <View style={[styles.sectionIconGlow, { backgroundColor: isDark ? 'rgba(244, 63, 94, 0.15)' : '#FFE4E6' }]}>
-              <Ionicons name="flag" size={15} color={isDark ? '#FB7185' : '#E11D48'} />
-            </View>
-            <Text style={[styles.sectionHeaderTitle, { color: theme.text }]}>Nejbližší termín</Text>
-          </View>
+          <Text style={[styles.sectionHeaderTitle, { color: theme.text }]}>Nejbližší termín</Text>
           <Pressable onPress={() => onNavigateToTab?.('Úkoly')} hitSlop={6}>
-            <View style={[styles.badgePill, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0', borderColor: theme.border }]}>
-              <Text style={[styles.badgePillText, { color: theme.secondary }]}>Všechny úkoly</Text>
-            </View>
+            <Text style={[styles.sectionActionLink, { color: isDark ? '#38BDF8' : '#2563EB' }]}>
+              Všechny úkoly →
+            </Text>
           </Pressable>
         </View>
 
@@ -654,14 +769,137 @@ export function DashboardScreen({
         )}
       </View>
 
+          {/* Next Exam Countdown Card */}
+      {nextExam && (
+        <View style={styles.sectionWrap}>
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionHeaderTitle, { color: theme.text }]}>Nejbližší zkouška</Text>
+            <Pressable onPress={() => onNavigateToTab?.('Zkouška')} hitSlop={6}>
+              <Text style={[styles.sectionActionLink, { color: isDark ? '#38BDF8' : '#2563EB' }]}>
+                Zkoušky ({upcomingExams.length}) →
+              </Text>
+            </Pressable>
+          </View>
+
+          <Pressable
+            onPress={() => onNavigateToTab?.('Zkouška')}
+            style={({ pressed }) => [
+              styles.taskCard,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+                shadowColor: theme.cardShadow,
+                shadowOpacity: theme.cardShadowOpacity,
+              },
+              pressed && { opacity: 0.85 },
+            ]}
+          >
+            <View
+              style={[
+                styles.offlineIconBox,
+                {
+                  backgroundColor:
+                    nextExamDays !== undefined && nextExamDays <= 3
+                      ? isDark
+                        ? 'rgba(244,63,94,0.16)'
+                        : '#FEF2F2'
+                      : isDark
+                      ? 'rgba(245,158,11,0.14)'
+                      : '#FFFBEB',
+                  borderColor:
+                    nextExamDays !== undefined && nextExamDays <= 3
+                      ? isDark
+                        ? 'rgba(244,63,94,0.35)'
+                        : '#FECDD3'
+                      : isDark
+                      ? 'rgba(245,158,11,0.3)'
+                      : '#FDE68A',
+                },
+              ]}
+            >
+              <Ionicons
+                name="school-outline"
+                size={17}
+                color={
+                  nextExamDays !== undefined && nextExamDays <= 3
+                    ? '#FB7185'
+                    : isDark
+                    ? '#FBBF24'
+                    : '#D97706'
+                }
+              />
+            </View>
+
+            <View style={styles.taskInfo}>
+              <Text style={[styles.taskTitle, { color: theme.text }]} numberOfLines={1}>
+                {nextExam.title}
+              </Text>
+              <View style={styles.taskDateRow}>
+                <Ionicons name="calendar-outline" size={13} color={theme.secondary} />
+                <Text style={[styles.taskDateText, { color: theme.secondary }]} numberOfLines={1}>
+                  {cleanSubjectName(nextExam.subjectName)}
+                  {nextExam.location ? ` · ${nextExam.location}` : ''}
+                </Text>
+              </View>
+            </View>
+
+            <View
+              style={[
+                styles.examDaysChip,
+                {
+                  backgroundColor:
+                    nextExamDays !== undefined && nextExamDays <= 3
+                      ? isDark
+                        ? 'rgba(244,63,94,0.16)'
+                        : '#FEF2F2'
+                      : isDark
+                      ? 'rgba(56,189,248,0.14)'
+                      : '#EFF6FF',
+                  borderColor:
+                    nextExamDays !== undefined && nextExamDays <= 3
+                      ? isDark
+                        ? 'rgba(244,63,94,0.35)'
+                        : '#FECDD3'
+                      : isDark
+                      ? 'rgba(56,189,248,0.3)'
+                      : '#BFDBFE',
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.examDaysChipText,
+                  {
+                    color:
+                      nextExamDays !== undefined && nextExamDays <= 3
+                        ? '#FB7185'
+                        : isDark
+                        ? '#38BDF8'
+                        : '#2563EB',
+                  },
+                ]}
+              >
+                {nextExamDays === undefined
+                  ? 'Termín'
+                  : nextExamDays <= 0
+                  ? 'Dnes!'
+                  : `${nextExamDays} d`}
+              </Text>
+            </View>
+          </Pressable>
+        </View>
+      )}
+
           {/* Offline Learning Hub Card - Tappable to open Textbooks */}
       <Pressable
         onPress={() => onNavigateToTab?.('Učebnice')}
         style={({ pressed }) => [
           styles.offlineCard,
           {
-            backgroundColor: isDark ? 'rgba(16,185,129,0.08)' : '#ECFDF5',
-            borderColor: isDark ? 'rgba(16,185,129,0.25)' : '#A7F3D0',
+            backgroundColor: theme.surface,
+            borderColor: theme.border,
+            shadowColor: theme.cardShadow,
+            shadowOpacity: theme.cardShadowOpacity,
           },
           pressed && { opacity: 0.85, transform: [{ scale: 0.99 }] },
         ]}
@@ -670,24 +908,24 @@ export function DashboardScreen({
           style={[
             styles.offlineIconBox,
             {
-              backgroundColor: isDark ? 'rgba(16,185,129,0.18)' : '#DCFCE7',
-              borderColor: isDark ? 'rgba(16,185,129,0.3)' : '#86EFAC',
+              backgroundColor: isDark ? 'rgba(16,185,129,0.14)' : '#ECFDF5',
+              borderColor: isDark ? 'rgba(16,185,129,0.25)' : '#A7F3D0',
             },
           ]}
         >
-          <Ionicons name="book" size={20} color={isDark ? '#34D399' : '#059669'} />
+          <Ionicons name="book-outline" size={18} color={isDark ? '#34D399' : '#059669'} />
         </View>
         <View style={styles.offlineTexts}>
-          <Text style={[styles.offlineHeading, { color: isDark ? '#34D399' : '#059669' }]}>
+          <Text style={[styles.offlineHeading, { color: theme.text }]}>
             Studijní materiály a učebnice
           </Text>
           <Text style={[styles.offlineDescription, { color: theme.secondary }]}>
             {cachedBooksCount > 0
-              ? `${cachedBooksCount} ${cachedBooksCount === 1 ? 'učebnice uložena' : 'učebnice uloženy'} pro offline čtení bez internetu.`
+              ? `${cachedBooksCount} ${cachedBooksCount === 1 ? 'učebnice uložena' : 'učebnice uloženy'} pro offline čtení.`
               : 'Stáhni si skripta do paměti a čti kdekoliv offline.'}
           </Text>
         </View>
-        <Ionicons name="chevron-forward" size={18} color={isDark ? '#34D399' : '#059669'} />
+        <Ionicons name="chevron-forward" size={16} color={theme.secondary} />
       </Pressable>
 
           {/* Push Notifications Status Card */}
@@ -695,21 +933,19 @@ export function DashboardScreen({
         style={[
           styles.notifBannerCard,
           {
-            backgroundColor: isDark ? 'rgba(30, 41, 59, 0.7)' : '#FFFFFF',
-            borderColor: isDark ? 'rgba(56, 189, 248, 0.2)' : 'rgba(37, 99, 235, 0.15)',
-            shadowColor: theme.cardShadow,
-            shadowOpacity: theme.cardShadowOpacity,
+            backgroundColor: theme.surface,
+            borderColor: theme.border,
           },
         ]}
       >
         <View style={styles.notifBannerLeft}>
-          <View style={[styles.notifIconWrap, { backgroundColor: isDark ? 'rgba(56, 189, 248, 0.15)' : 'rgba(37, 99, 235, 0.1)' }]}>
-            <Ionicons name="notifications" size={19} color={isDark ? '#38BDF8' : '#2563EB'} />
+          <View style={[styles.notifIconWrap, { backgroundColor: isDark ? 'rgba(56, 189, 248, 0.12)' : '#EFF6FF' }]}>
+            <Ionicons name="notifications-outline" size={17} color={isDark ? '#38BDF8' : '#2563EB'} />
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={[styles.notifBannerTitle, { color: theme.text }]}>Oznámení jsou aktivní</Text>
+            <Text style={[styles.notifBannerTitle, { color: theme.text }]}>Připomínky termínů</Text>
             <Text style={[styles.notifBannerSub, { color: theme.secondary }]}>
-              Upozornění na termíny úkolů a zkoušek ({currentSemester.code})
+              Upozornění 24h před termínem ({currentSemester.code})
             </Text>
           </View>
         </View>
@@ -720,17 +956,96 @@ export function DashboardScreen({
             onPress={onTestNotification}
             style={({ pressed }) => [
               styles.notifTestBtn,
-              { backgroundColor: isDark ? '#0284C7' : '#2563EB' },
-              pressed && { opacity: 0.8, transform: [{ scale: 0.96 }] },
+              {
+                backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9',
+                borderColor: theme.border,
+              },
+              pressed && { opacity: 0.75 },
             ]}
           >
-            <Ionicons name="paper-plane-outline" size={13} color="#FFFFFF" />
-            <Text style={styles.notifTestBtnText}>Test</Text>
+            <Text style={[styles.notifTestBtnText, { color: theme.secondary }]}>Vyzkoušet</Text>
           </Pressable>
         )}
       </View>
         </View>
       </View>
+
+      {/* Přehled předmětů a pokrok v semestru (kliknutím otevře Hub předmětu) */}
+      {subjectProgressList.length > 0 && (
+        <View
+          style={{
+            marginTop: 18,
+            padding: 18,
+            borderRadius: 22,
+            backgroundColor: theme.surface,
+            borderWidth: 1,
+            borderColor: theme.borderBright,
+            gap: 12,
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="layers-outline" size={18} color={isDark ? '#38BDF8' : '#2563EB'} />
+              <Text style={{ fontSize: 15, fontWeight: '800', color: theme.text }}>
+                Moje předměty & pokrok
+              </Text>
+            </View>
+            <Text style={{ fontSize: 11, fontWeight: '600', color: theme.secondary }}>
+              Klikni pro Hub předmětu
+            </Text>
+          </View>
+
+          <View style={{ gap: 10 }}>
+            {subjectProgressList.map((item) => {
+              const pct = item.total > 0 ? Math.round((item.done / item.total) * 100) : 100;
+              const active = item.total - item.done;
+              return (
+                <Pressable
+                  key={item.name}
+                  onPress={() => onOpenSubjectHub?.(item.name)}
+                  style={({ pressed }) => [
+                    {
+                      padding: 12,
+                      borderRadius: 14,
+                      backgroundColor: theme.surfaceElevated,
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                      gap: 7,
+                    },
+                    pressed && { opacity: 0.78, transform: [{ scale: 0.99 }] },
+                  ]}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <Text numberOfLines={1} style={{ flex: 1, fontSize: 13.5, fontWeight: '700', color: theme.text }}>
+                      {item.name}
+                    </Text>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: active > 0 ? theme.blue : theme.success }}>
+                      {item.total > 0 ? `${item.done}/${item.total} (${pct}%)` : 'Bez aktivních úkolů'}
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      height: 5,
+                      borderRadius: 99,
+                      backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <View
+                      style={{
+                        height: '100%',
+                        width: `${pct}%`,
+                        borderRadius: 99,
+                        backgroundColor: pct === 100 ? '#10B981' : isDark ? '#38BDF8' : '#2563EB',
+                      }}
+                    />
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      )}
     </Screen>
   );
 }
@@ -740,79 +1055,71 @@ const formatTime = (minutes: number) =>
 
 const styles = StyleSheet.create({
   heroCard: {
-    borderRadius: 24,
-    padding: 18,
-    gap: 16,
+    borderRadius: 20,
+    padding: 16,
+    gap: 14,
     borderWidth: 1,
     shadowColor: '#000',
-    shadowOpacity: isIOS ? 0.45 : 0.55,
-    shadowRadius: 26,
-    shadowOffset: { width: 0, height: 12 },
-    elevation: 8,
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
   },
   heroTopBar: {
-    gap: 12,
-    alignItems: 'stretch',
-    flexDirection: 'column',
+    gap: 10,
+    alignItems: 'center',
+    flexDirection: 'row',
     justifyContent: 'space-between',
   },
   profileGroup: {
     minWidth: 0,
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
   avatarWrap: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255,255,255,0.3)',
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarInitials: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '800',
-    color: '#FFFFFF',
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
   },
   profileTexts: {
     minWidth: 0,
     flex: 1,
-    gap: 2,
+    gap: 1,
   },
   profileName: {
     flexShrink: 1,
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
     letterSpacing: -0.2,
   },
   profileSub: {
     fontSize: 11.5,
-    color: 'rgba(255,255,255,0.7)',
     fontWeight: '500',
   },
   syncIconBtn: {
     justifyContent: 'center',
     alignItems: 'center',
-    minHeight: 44,
-    minWidth: 44,
-    padding: 6,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.15)',
+    height: 34,
+    width: 34,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.25)',
   },
   authPill: {
-    minHeight: 44,
+    height: 34,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 10,
-    paddingVertical: 5,
     borderRadius: radius.pill,
     borderWidth: 1,
   },
@@ -901,40 +1208,76 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   glassTile: {
-    paddingHorizontal: 6,
     minWidth: 0,
     flex: 1,
-    backgroundColor: 'rgba(255,255,255,0.07)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 16,
-    padding: 10,
-    alignItems: 'center',
-    gap: 3,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    gap: 6,
   },
-  glassTileEmerald: {
-    backgroundColor: 'rgba(16,185,129,0.12)',
-    borderColor: 'rgba(16,185,129,0.25)',
+  tileTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
   },
   tileIconCircle: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 26,
+    height: 26,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 2,
   },
   tileNumber: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: '800',
-    color: '#FFFFFF',
     letterSpacing: -0.3,
   },
   tileLabel: {
-    fontSize: 10.5,
+    fontSize: 11,
     fontWeight: '600',
-    color: 'rgba(255,255,255,0.7)',
-    textAlign: 'center',
+  },
+  demoBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    padding: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginTop: 2,
+  },
+  demoBannerTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  demoBannerSub: {
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  demoBannerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+  },
+  demoBannerBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  examDaysChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  examDaysChipText: {
+    fontSize: 11,
+    fontWeight: '800',
   },
   quickShortcutsRow: {
     flexWrap: 'wrap',
@@ -1050,9 +1393,13 @@ const styles = StyleSheet.create({
   },
   sectionHeaderTitle: {
     flexShrink: 1,
-    fontSize: 16.5,
-    fontWeight: isIOS ? '800' : '700',
+    fontSize: 16,
+    fontWeight: isIOS ? '700' : '700',
     letterSpacing: -0.2,
+  },
+  sectionActionLink: {
+    fontSize: 12.5,
+    fontWeight: '600',
   },
   badgePill: {
     borderWidth: 1,
@@ -1216,15 +1563,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
-    borderRadius: 18,
+    borderRadius: 16,
     padding: 14,
     gap: 12,
-    marginBottom: 20,
   },
   offlineIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1236,7 +1582,7 @@ const styles = StyleSheet.create({
   },
   offlineHeading: {
     fontSize: 13.5,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   offlineDescription: {
     fontSize: 11.5,
@@ -1247,11 +1593,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     borderWidth: 1,
-    borderRadius: 18,
+    borderRadius: 16,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 11,
     gap: 10,
-    marginTop: 12,
   },
   notifBannerLeft: {
     flexDirection: 'row',
@@ -1260,33 +1605,36 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   notifIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   notifBannerTitle: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: '700',
   },
   notifBannerSub: {
     fontSize: 11,
     lineHeight: 14,
-    marginTop: 2,
+    marginTop: 1,
   },
   notifTestBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
   },
   notifTestBtnText: {
-    color: '#FFFFFF',
     fontSize: 11.5,
-    fontWeight: '700',
+    fontWeight: '600',
+  },
+  mobileRightCol: {
+    gap: 14,
   },
   // Dvoulícní responzivní desktop layout
   desktopTwoColContainer: {

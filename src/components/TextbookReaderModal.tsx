@@ -9,10 +9,11 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { isIOS } from '../theme/platform';
+import { isIOS, isWeb, useResponsiveLayout } from '../theme/platform';
 import { colors, radius, useAppTheme } from '../theme/theme';
 import type { Textbook } from '../types/models';
 
@@ -34,11 +35,32 @@ export function TextbookReaderModal({
   const insets = useSafeAreaInsets();
   const theme = useAppTheme();
   const isDark = theme.isDark;
+  const { isSidebar } = useResponsiveLayout();
 
   const [activeChapterIndex, setActiveChapterIndex] = useState(0);
   const [fontSizeOffset, setFontSizeOffset] = useState<number>(0); // -2, 0, +2, +4
   const [completedChapters, setCompletedChapters] = useState<Record<string, boolean>>({});
+  const [bookmarkedChapters, setBookmarkedChapters] = useState<Record<string, boolean>>({});
   const [copiedSnippetIndex, setCopiedSnippetIndex] = useState<number | null>(null);
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Desktop keyboard navigation: Escape to close, Left/Right arrows to switch chapters
+  useEffect(() => {
+    if (!visible || !isWeb || typeof window === 'undefined' || !textbook?.chapters?.length) return;
+    const total = textbook.chapters.length;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      } else if (e.key === 'ArrowRight') {
+        setActiveChapterIndex((prev) => Math.min(total - 1, prev + 1));
+      } else if (e.key === 'ArrowLeft') {
+        setActiveChapterIndex((prev) => Math.max(0, prev - 1));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible, onClose, textbook?.chapters?.length]);
 
   // Restore saved chapter index & completed chapters from storage
   useEffect(() => {
@@ -58,17 +80,24 @@ export function TextbookReaderModal({
           if (parsed.completed && typeof parsed.completed === 'object') {
             setCompletedChapters(parsed.completed);
           }
+          if (parsed.bookmarks && typeof parsed.bookmarks === 'object') {
+            setBookmarkedChapters(parsed.bookmarks);
+          }
         } catch {}
       }
     });
   }, [textbook?.id, visible]);
 
-  const saveProgress = (idx: number, completed: Record<string, boolean>) => {
+  const saveProgress = (
+    idx: number,
+    completed: Record<string, boolean>,
+    bookmarks: Record<string, boolean> = bookmarkedChapters
+  ) => {
     if (!textbook?.id) return;
     const progressKey = `studentflow.reading.progress.${textbook.id}`;
     AsyncStorage.setItem(
       progressKey,
-      JSON.stringify({ chapterIndex: idx, completed })
+      JSON.stringify({ chapterIndex: idx, completed, bookmarks })
     ).catch(() => {});
   };
 
@@ -79,6 +108,46 @@ export function TextbookReaderModal({
   if (!currentChapter) return null;
 
   const isCurrentChapterCompleted = Boolean(completedChapters[currentChapter.id]);
+  const isCurrentChapterBookmarked = Boolean(bookmarkedChapters[currentChapter.id]);
+  const completedCount = chapters.filter((ch) => Boolean(completedChapters[ch.id])).length;
+  const completedPercent = Math.round((completedCount / chapters.length) * 100);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const visibleSections = normalizedQuery
+    ? currentChapter.sections.filter(
+        (sec) =>
+          sec.heading.toLowerCase().includes(normalizedQuery) ||
+          sec.body.toLowerCase().includes(normalizedQuery) ||
+          (sec.codeSnippet && sec.codeSnippet.toLowerCase().includes(normalizedQuery)) ||
+          (sec.tip && sec.tip.toLowerCase().includes(normalizedQuery))
+      )
+    : currentChapter.sections;
+
+  const bookWideMatches = normalizedQuery
+    ? chapters
+        .map((ch, idx) => {
+          const hits = ch.sections.filter(
+            (sec) =>
+              sec.heading.toLowerCase().includes(normalizedQuery) ||
+              sec.body.toLowerCase().includes(normalizedQuery) ||
+              (sec.codeSnippet && sec.codeSnippet.toLowerCase().includes(normalizedQuery)) ||
+              (sec.tip && sec.tip.toLowerCase().includes(normalizedQuery))
+          ).length;
+          return { idx, title: ch.title, hits };
+        })
+        .filter((m) => m.hits > 0)
+    : [];
+
+  const toggleChapterBookmarked = () => {
+    setBookmarkedChapters((prev) => {
+      const next = {
+        ...prev,
+        [currentChapter.id]: !prev[currentChapter.id],
+      };
+      saveProgress(activeChapterIndex, completedChapters, next);
+      return next;
+    });
+  };
 
   const toggleChapterCompleted = () => {
     setCompletedChapters((prev) => {
@@ -152,7 +221,7 @@ export function TextbookReaderModal({
                 ]}
               />
               <Text style={styles.offlineStatus}>
-                {fromCache ? 'Uloženo offline v zařízení' : 'Online verze'}
+                {fromCache ? 'Offline' : 'Online'} · Přečteno {completedCount}/{chapters.length} ({completedPercent}%)
               </Text>
             </View>
             <Text
@@ -163,8 +232,69 @@ export function TextbookReaderModal({
             </Text>
           </View>
 
-          {/* Controls: Font Size & Close */}
+          {/* Controls: Bookmark, Search, Font Size & Close */}
           <View style={styles.headerControls}>
+            <Pressable
+              onPress={toggleChapterBookmarked}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={isCurrentChapterBookmarked ? 'Odebrat záložku kapitoly' : 'Přidat záložku kapitoly'}
+              style={[
+                styles.controlBtn,
+                {
+                  backgroundColor: isCurrentChapterBookmarked
+                    ? isDark
+                      ? 'rgba(245,158,11,0.2)'
+                      : '#FEF3C7'
+                    : isDark
+                    ? 'rgba(255,255,255,0.08)'
+                    : '#F1F5F9',
+                  borderColor: isCurrentChapterBookmarked ? '#F59E0B' : theme.border,
+                },
+              ]}
+            >
+              <Ionicons
+                name={isCurrentChapterBookmarked ? 'bookmark' : 'bookmark-outline'}
+                size={16}
+                color={isCurrentChapterBookmarked ? '#F59E0B' : theme.secondary}
+              />
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                setShowSearch((prev) => {
+                  if (prev) setSearchQuery('');
+                  return !prev;
+                });
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Hledat v kapitole"
+              style={[
+                styles.controlBtn,
+                {
+                  backgroundColor: showSearch
+                    ? isDark
+                      ? 'rgba(56,189,248,0.18)'
+                      : '#EFF6FF'
+                    : isDark
+                    ? 'rgba(255,255,255,0.08)'
+                    : '#F1F5F9',
+                  borderColor: showSearch
+                    ? isDark
+                      ? '#38BDF8'
+                      : '#2563EB'
+                    : theme.border,
+                },
+              ]}
+            >
+              <Ionicons
+                name="search-outline"
+                size={15}
+                color={showSearch ? (isDark ? '#38BDF8' : '#2563EB') : theme.text}
+              />
+            </Pressable>
+
             {/* Font size toggle */}
             <Pressable
               onPress={() =>
@@ -210,75 +340,258 @@ export function TextbookReaderModal({
           </View>
         </View>
 
-        {/* Chapter Switcher Bar */}
+        {/* Overall Reading Progress Line */}
         <View
-          style={[
-            styles.chapterTabsBar,
-            {
-              backgroundColor: isDark ? '#0D1424' : '#F8FAFC',
-              borderBottomColor: theme.border,
-            },
-          ]}
+          style={{
+            height: 2.5,
+            width: '100%',
+            backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#E2E8F0',
+          }}
         >
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.tabsScroll}
-          >
-            {chapters.map((ch, idx) => {
-              const isActive = idx === activeChapterIndex;
-              const isChDone = Boolean(completedChapters[ch.id]);
-
-              return (
-                <Pressable
-                  key={ch.id}
-                  onPress={() => handleSelectChapter(idx)}
-                  style={[
-                    styles.tabItem,
-                    {
-                      backgroundColor: isActive
-                        ? isDark
-                          ? '#2563EB'
-                          : '#0F172A'
-                        : isDark
-                        ? 'rgba(255,255,255,0.05)'
-                        : '#F1F5F9',
-                    },
-                  ]}
-                >
-                  {isChDone && (
-                    <Ionicons
-                      name="checkmark-circle"
-                      size={13}
-                      color={isActive ? '#34D399' : '#10B981'}
-                      style={{ marginRight: 4 }}
-                    />
-                  )}
-                  <Text
-                    style={[
-                      styles.tabText,
-                      { color: isActive ? '#FFFFFF' : theme.secondary },
-                    ]}
-                  >
-                    Kapitola {ch.order}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+          <View
+            style={{
+              height: '100%',
+              width: `${completedPercent}%`,
+              backgroundColor: '#10B981',
+            }}
+          />
         </View>
 
-        {/* Reader Body */}
-        <ScrollView
-          style={styles.contentScroll}
-          scrollEventThrottle={16}
-          removeClippedSubviews={Platform.OS === 'android'}
-          contentContainerStyle={[
-            styles.contentContainer,
-            { paddingBottom: insets.bottom + 90 },
-          ]}
-          showsVerticalScrollIndicator={false}
-        >
+        {/* Optional Whole-Book Search Bar */}
+        {showSearch && (
+          <View
+            style={{
+              backgroundColor: isDark ? '#0B1120' : '#F8FAFC',
+              borderBottomWidth: 1,
+              borderBottomColor: theme.border,
+            }}
+          >
+            <View
+              style={[
+                styles.readerSearchBar,
+                {
+                  backgroundColor: 'transparent',
+                  borderBottomWidth: 0,
+                },
+              ]}
+            >
+              <Ionicons name="search-outline" size={16} color={theme.secondary} />
+              <TextInput
+                autoFocus
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="Hledat pojem nebo kód v celé učebnici..."
+                placeholderTextColor={theme.muted}
+                style={[styles.readerSearchInput, { color: theme.text }]}
+              />
+              {searchQuery.length > 0 && (
+                <Pressable onPress={() => setSearchQuery('')} hitSlop={8}>
+                  <Ionicons name="close-circle" size={16} color={theme.secondary} />
+                </Pressable>
+              )}
+            </View>
+            {normalizedQuery.length > 0 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 10, gap: 8 }}
+              >
+                {bookWideMatches.length === 0 ? (
+                  <Text style={{ fontSize: 12, color: theme.muted }}>
+                    V žádné kapitole nebyl výraz nalezen.
+                  </Text>
+                ) : (
+                  bookWideMatches.map((m) => (
+                    <Pressable
+                      key={m.idx}
+                      onPress={() => handleSelectChapter(m.idx)}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 99,
+                        backgroundColor:
+                          m.idx === activeChapterIndex
+                            ? isDark
+                              ? '#2563EB'
+                              : '#1D4ED8'
+                            : isDark
+                            ? 'rgba(56,189,248,0.14)'
+                            : '#EFF6FF',
+                      }}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color: m.idx === activeChapterIndex ? '#FFFFFF' : isDark ? '#38BDF8' : '#2563EB',
+                          maxWidth: 180,
+                        }}
+                      >
+                        {m.title} ({m.hits})
+                      </Text>
+                    </Pressable>
+                  ))
+                )}
+              </ScrollView>
+            )}
+          </View>
+        )}
+
+        {/* Chapter Switcher Bar (Mobile/Tablet top bar) & Reader Body (with Desktop TOC Sidebar) */}
+        {!isSidebar && (
+          <View
+            style={[
+              styles.chapterTabsBar,
+              {
+                backgroundColor: isDark ? '#0D1424' : '#F8FAFC',
+                borderBottomColor: theme.border,
+              },
+            ]}
+          >
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.tabsScroll}
+            >
+              {chapters.map((ch, idx) => {
+                const isActive = idx === activeChapterIndex;
+                const isChDone = Boolean(completedChapters[ch.id]);
+
+                return (
+                  <Pressable
+                    key={ch.id}
+                    onPress={() => handleSelectChapter(idx)}
+                    style={[
+                      styles.tabItem,
+                      {
+                        backgroundColor: isActive
+                          ? isDark
+                            ? '#2563EB'
+                            : '#0F172A'
+                          : isDark
+                          ? 'rgba(255,255,255,0.05)'
+                          : '#F1F5F9',
+                      },
+                    ]}
+                  >
+                    {isChDone && (
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={13}
+                        color={isActive ? '#34D399' : '#10B981'}
+                        style={{ marginRight: 4 }}
+                      />
+                    )}
+                    <Text
+                      style={[
+                        styles.tabText,
+                        { color: isActive ? '#FFFFFF' : theme.secondary },
+                      ]}
+                    >
+                      Kapitola {ch.order}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+
+        <View style={{ flex: 1, flexDirection: isSidebar ? 'row' : 'column' }}>
+          {isSidebar && (
+            <View
+              style={[
+                styles.desktopTocSidebar,
+                {
+                  backgroundColor: isDark ? '#0B1120' : '#F8FAFC',
+                  borderRightColor: theme.border,
+                },
+              ]}
+            >
+              <Text style={[styles.desktopTocHeading, { color: theme.muted }]}>
+                OBSAH UČEBNICE ({chapters.length})
+              </Text>
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={{ gap: 4, paddingBottom: 80 }}
+              >
+                {chapters.map((ch, idx) => {
+                  const isActive = idx === activeChapterIndex;
+                  const isChDone = Boolean(completedChapters[ch.id]);
+
+                  return (
+                    <Pressable
+                      key={ch.id}
+                      onPress={() => handleSelectChapter(idx)}
+                      style={[
+                        styles.desktopTocItem,
+                        isActive && {
+                          backgroundColor: isDark
+                            ? 'rgba(56,189,248,0.12)'
+                            : '#EFF6FF',
+                          borderColor: isDark
+                            ? 'rgba(56,189,248,0.25)'
+                            : '#BFDBFE',
+                        },
+                      ]}
+                    >
+                      <View style={styles.desktopTocItemTop}>
+                        <Text
+                          style={[
+                            styles.desktopTocOrder,
+                            {
+                              color: isActive
+                                ? isDark
+                                  ? '#38BDF8'
+                                  : '#2563EB'
+                                : theme.secondary,
+                            },
+                          ]}
+                        >
+                          Kapitola {ch.order}
+                        </Text>
+                        {isChDone && (
+                          <Ionicons
+                            name="checkmark-circle"
+                            size={14}
+                            color="#10B981"
+                          />
+                        )}
+                      </View>
+                      <Text
+                        numberOfLines={2}
+                        style={[
+                          styles.desktopTocTitle,
+                          {
+                            color: isActive ? theme.text : theme.secondary,
+                            fontWeight: isActive ? '700' : '500',
+                          },
+                        ]}
+                      >
+                        {ch.title}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
+
+          {/* Reader Body */}
+          <ScrollView
+            style={styles.contentScroll}
+            scrollEventThrottle={16}
+            removeClippedSubviews={Platform.OS === 'android'}
+            contentContainerStyle={[
+              styles.contentContainer,
+              { paddingBottom: insets.bottom + 90 },
+            ]}
+            showsVerticalScrollIndicator={false}
+          >
           {/* Chapter Meta & Read status toggle */}
           <View style={styles.chapterMetaRow}>
             <View style={styles.chapterMeta}>
@@ -376,7 +689,14 @@ export function TextbookReaderModal({
           </View>
 
           {/* Sections */}
-          {currentChapter.sections.map((section, sIndex) => (
+          {visibleSections.length === 0 ? (
+            <View style={{ paddingVertical: 24, alignItems: 'center' }}>
+              <Text style={{ color: theme.secondary, fontSize: 13.5 }}>
+                V této kapitole nebyl nalezen výraz „{searchQuery}“.
+              </Text>
+            </View>
+          ) : (
+          visibleSections.map((section, sIndex) => (
             <View key={sIndex} style={styles.sectionBlock}>
               <Text style={[styles.sectionHeading, { color: theme.text }]}>
                 {section.heading}
@@ -465,8 +785,10 @@ export function TextbookReaderModal({
                 </View>
               )}
             </View>
-          ))}
+          ))
+          )}
         </ScrollView>
+        </View>
 
         {/* Sticky Navigation Footer */}
         <View
@@ -593,6 +915,20 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     paddingVertical: 8,
   },
+  readerSearchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+  },
+  readerSearchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    minHeight: 24,
+    padding: 0,
+  },
   tabsScroll: {
     paddingHorizontal: 16,
     gap: 8,
@@ -607,6 +943,42 @@ const styles = StyleSheet.create({
   tabText: {
     fontSize: 12.5,
     fontWeight: '700',
+  },
+  desktopTocSidebar: {
+    width: 260,
+    borderRightWidth: 1,
+    paddingHorizontal: 14,
+    paddingTop: 16,
+  },
+  desktopTocHeading: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    paddingHorizontal: 8,
+    marginBottom: 10,
+  },
+  desktopTocItem: {
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    gap: 3,
+  },
+  desktopTocItemTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  desktopTocOrder: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
+  desktopTocTitle: {
+    fontSize: 13,
+    lineHeight: 17,
   },
   contentScroll: {
     flex: 1,

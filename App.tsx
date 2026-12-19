@@ -9,6 +9,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { enableScreens } from 'react-native-screens';
 import { Plus4ULoginModal } from './src/components/Plus4ULoginModal';
 import { CommandPaletteModal } from './src/components/CommandPaletteModal';
+import { SettingsModal } from './src/components/SettingsModal';
+import { SubjectHubModal } from './src/components/SubjectHubModal';
 
 enableScreens(true);
 import { SchoolPortalModal } from './src/components/SchoolPortalModal';
@@ -66,6 +68,8 @@ export default function App() {
   const [syncToast, setSyncToast] = useState<SyncToastPayload | null>(null);
   const [themeMode, setThemeModeState] = useState<ThemeModePreference>('system');
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [hubSubjectName, setHubSubjectName] = useState<string | null>(null);
   const [isDemoMode, setIsDemoMode] = useState(false);
 
   const setThemeMode = useCallback((nextMode: ThemeModePreference) => {
@@ -519,6 +523,8 @@ export default function App() {
       onTestNotification={handleTestNotification}
       onOpenSourceUrl={handleOpenSourceUrl}
       onOpenSearch={handleOpenSearch}
+      onOpenSettings={() => setShowSettings(true)}
+      onOpenSubjectHub={(name) => setHubSubjectName(name)}
       onLoadDemoData={handleLoadDemoData}
       isDemoMode={isDemoMode}
     />
@@ -527,6 +533,8 @@ export default function App() {
   const renderSchedule = useCallback(({ navigation }: any) => (
     <ScheduleScreen
       subjects={data.subjects}
+      exams={data.exams}
+      onOpenSubjectHub={(name) => setHubSubjectName(name)}
       onNavigateToTasks={(subject) => {
         if (subject?.name) {
           setFilterTasksSubjectId(subject.name);
@@ -665,6 +673,7 @@ export default function App() {
                 studentName={data.studentName}
                 activeTasksCount={activeTasksCount}
                 onOpenSearch={handleOpenSearch}
+                onOpenSettings={() => setShowSettings(true)}
               />
             )}
             screenOptions={{
@@ -734,6 +743,35 @@ export default function App() {
         <SyncSuccessToast
           payload={syncToast}
           onDismiss={() => setSyncToast(null)}
+        />
+
+        {/* Centrum nastavení, notifikací a exportu kalendáře */}
+        <SettingsModal
+          visible={showSettings}
+          studentName={data.studentName}
+          uuIdentity={session?.uuIdentity}
+          subjects={data.subjects}
+          exams={data.exams ?? []}
+          onClose={() => setShowSettings(false)}
+          onSyncNow={session ? handleManualSync : undefined}
+        />
+
+        {/* Jednotný Hub předmětu (výuka, úkoly, zkoušky, poznámky, .ics export) */}
+        <SubjectHubModal
+          visible={Boolean(hubSubjectName)}
+          subjectName={hubSubjectName}
+          subjects={data.subjects}
+          tasks={data.tasks}
+          exams={data.exams ?? []}
+          onClose={() => setHubSubjectName(null)}
+          onToggleTask={handleToggleTask}
+          onJumpToTasks={(name) => {
+            setFilterTasksSubjectId(name);
+            navigationRef.current?.navigate('Úkoly');
+          }}
+          onJumpToTextbooks={() => {
+            navigationRef.current?.navigate('Učebnice');
+          }}
         />
       </SafeAreaProvider>
     </ThemeModeContext.Provider>

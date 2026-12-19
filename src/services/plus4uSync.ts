@@ -121,6 +121,12 @@ export type ParsedPlus4UData = {
   rawCount: number;
   diaryLoaded?: boolean;
   warnings?: string[];
+  discoveredBooks?: Array<{
+    awid: string;
+    baseUri: string;
+    subjectId?: string;
+    subjectName?: string;
+  }>;
 };
 
 /** Diary records only supply the schedule. Assignments and tests come from StudyEngine. */
@@ -269,6 +275,30 @@ export async function syncStudentDataFromPlus4U(
         }
       }
     }
+
+    // Prohledat i záznamy diáře, zda neobsahují odkazy na uuBookKit učebnice
+    const bookKitRegex =
+      /https:\/\/[^/\s"'`<>]+\/uu-bookkit(?:-maing01|g01-main)\/(?:[0-9a-fA-F]{16,32}-)?([0-9a-fA-F]{32})/gi;
+    const discoveredList = [...(studyData.discoveredBooks ?? [])];
+    const seenAwids = new Set(discoveredList.map((b) => b.awid));
+    for (const rec of records) {
+      const serialized = JSON.stringify(rec);
+      if (!serialized.toLowerCase().includes('bookkit')) continue;
+      let m: RegExpExecArray | null;
+      bookKitRegex.lastIndex = 0;
+      while ((m = bookKitRegex.exec(serialized)) !== null) {
+        const awid = (m[1] || '').toLowerCase();
+        if (awid && !seenAwids.has(awid)) {
+          seenAwids.add(awid);
+          discoveredList.push({
+            awid,
+            baseUri: m[0].replace(/\/?$/, '/'),
+            subjectName: stripMarkup(rec.name) || undefined,
+          });
+        }
+      }
+    }
+    studyData.discoveredBooks = discoveredList;
   } catch (error) {
     warnings.push(`Rozvrh se nepodařilo obnovit: ${error instanceof Error ? error.message : 'Chyba připojení.'}`);
   }

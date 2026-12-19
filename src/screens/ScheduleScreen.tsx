@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -10,10 +10,11 @@ import {
 } from 'react-native';
 import { BottomSheet } from '../components/BottomSheet';
 import { Screen } from '../components/Screen';
-import { isIOS } from '../theme/platform';
+import { exportIcsCalendar } from '../services/icsExport';
+import { isIOS, useResponsiveLayout } from '../theme/platform';
 import { cleanSubjectName } from '../services/schoolDisplay';
 import { getSubjectThemes, radius, spacing, useAppTheme } from '../theme/theme';
-import type { Subject } from '../types/models';
+import type { ExamItem, Subject } from '../types/models';
 
 const weekdays = [
   { dayIndex: 2, label: 'Pondělí', short: 'Po' },
@@ -25,31 +26,42 @@ const weekdays = [
 
 type Props = {
   subjects: Subject[];
-  onNavigateToTasks?: () => void;
-  onNavigateToTextbooks?: () => void;
+  exams?: ExamItem[];
+  onOpenSubjectHub?: (subjectName: string) => void;
+  onNavigateToTasks?: (subject?: Subject) => void;
+  onNavigateToTextbooks?: (subject?: Subject) => void;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
 };
 
 export function ScheduleScreen({
   subjects,
+  exams = [],
+  onOpenSubjectHub,
   onNavigateToTasks,
   onNavigateToTextbooks,
+  onRefresh,
+  isRefreshing = false,
 }: Props) {
   const theme = useAppTheme();
   const isDark = theme.isDark;
   const dynamicThemes = useMemo(() => getSubjectThemes(isDark), [isDark]);
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 860;
+  const { width, isTwoColumn: isDesktop } = useResponsiveLayout();
+
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60000);
+    return () => clearInterval(timer);
+  }, []);
 
   const currentDayIndex = useMemo(() => {
-    const d = new Date();
-    return d.getDay() + 1; // 2 = Monday, ..., 6 = Friday
-  }, []);
+    return now.getDay() + 1; // 2 = Monday, ..., 6 = Friday
+  }, [now]);
   const currentMinutes = useMemo(() => {
-    const d = new Date();
-    return d.getHours() * 60 + d.getMinutes();
-  }, []);
+    return now.getHours() * 60 + now.getMinutes();
+  }, [now]);
 
-  const [viewMode, setViewMode] = useState<'week' | 'day'>(width >= 860 ? 'week' : 'day');
+  const [viewMode, setViewMode] = useState<'week' | 'day'>(isDesktop ? 'week' : 'day');
 
   const initialDay = useMemo(() => {
     return weekdays.some((w) => w.dayIndex === currentDayIndex)
@@ -100,7 +112,7 @@ export function ScheduleScreen({
   }, [subjectsByDay]);
 
   return (
-    <Screen>
+    <Screen onRefresh={onRefresh} refreshing={isRefreshing}>
       {/* Everyday Header with View Switcher */}
       <View style={styles.headerGroup}>
         <View style={styles.headerTopRow}>
@@ -111,7 +123,31 @@ export function ScheduleScreen({
             <Text style={[styles.headerTitle, { color: theme.text }]}>Rozvrh</Text>
           </View>
 
-          {/* Přepínač Týden / Den pro tablety a desktopy */}
+          {/* Přepínač Týden / Den a Export .ics */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Exportovat rozvrh do kalendáře"
+              onPress={() => exportIcsCalendar(subjects, exams)}
+              style={({ pressed }) => [
+                {
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  paddingHorizontal: 11,
+                  paddingVertical: 7,
+                  borderRadius: 12,
+                  backgroundColor: isDark ? 'rgba(16,185,129,0.14)' : '#ECFDF5',
+                  borderWidth: 1,
+                  borderColor: isDark ? 'rgba(16,185,129,0.3)' : '#A7F3D0',
+                },
+                pressed && { opacity: 0.75 },
+              ]}
+            >
+              <Ionicons name="calendar-outline" size={14} color={theme.success} />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: theme.success }}>.ics</Text>
+            </Pressable>
+
           <View
             style={[
               styles.viewModeSwitcher,
@@ -174,6 +210,7 @@ export function ScheduleScreen({
                 Den
               </Text>
             </Pressable>
+          </View>
           </View>
         </View>
       </View>
@@ -398,34 +435,19 @@ export function ScheduleScreen({
                 pressed && { opacity: 0.8 },
               ]}
             >
-              {isToday && (
+              {isToday && !isSelected && (
                 <View
                   style={[
-                    styles.todayBadge,
-                    {
-                      backgroundColor: isSelected
-                        ? 'rgba(255,255,255,0.25)'
-                        : isDark
-                        ? '#38BDF8'
-                        : '#2563EB',
-                    },
+                    styles.todayDotIndicator,
+                    { backgroundColor: isDark ? '#38BDF8' : '#2563EB' },
                   ]}
-                >
-                  <Text
-                    style={[
-                      styles.todayBadgeText,
-                      { color: isSelected ? '#FFFFFF' : '#FFFFFF' },
-                    ]}
-                  >
-                    DNES
-                  </Text>
-                </View>
+                />
               )}
 
               <Text
                 style={[
                   styles.dayTabShort,
-                  { color: isSelected ? '#FFFFFF' : theme.text },
+                  { color: isSelected ? '#FFFFFF' : isToday ? (isDark ? '#38BDF8' : '#2563EB') : theme.text },
                 ]}
               >
                 {w.short}
@@ -438,14 +460,6 @@ export function ScheduleScreen({
               >
                 {count > 0 ? `${count} h` : '—'}
               </Text>
-              {isSelected && (
-                <View
-                  style={[
-                    styles.activeDot,
-                    { backgroundColor: isDark ? '#38BDF8' : '#60A5FA' },
-                  ]}
-                />
-              )}
             </Pressable>
           );
         })}
@@ -684,8 +698,8 @@ export function ScheduleScreen({
                         style={[
                           styles.locationText,
                           {
-                            color: subject.location ? (isDark ? '#E2E8F0' : '#1E293B') : theme.secondary,
-                            fontWeight: subject.location ? '700' : '500',
+                            color: subject.location ? theme.text : theme.secondary,
+                            fontWeight: subject.location ? '600' : '500',
                           },
                         ]}
                       >
@@ -693,29 +707,11 @@ export function ScheduleScreen({
                       </Text>
                     </View>
 
-                    <View
-                      style={[
-                        styles.bookReadyTag,
-                        {
-                          backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F8FAFC',
-                          borderColor: theme.border,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.bookReadyText,
-                          { color: theme.secondary },
-                        ]}
-                      >
-                        Detail
-                      </Text>
-                      <Ionicons
-                        name="chevron-forward"
-                        size={12}
-                        color={theme.secondary}
-                      />
-                    </View>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={15}
+                      color={theme.muted}
+                    />
                   </View>
                 </View>
               </Pressable>
@@ -841,10 +837,28 @@ export function ScheduleScreen({
 
                 {/* Quick Actions */}
                 <View style={styles.actionButtonsCol}>
+                  {Boolean(onOpenSubjectHub) && (
+                    <Pressable
+                      onPress={() => {
+                        const target = selectedSubject;
+                        setSelectedSubject(null);
+                        onOpenSubjectHub?.(target.name);
+                      }}
+                      style={({ pressed }) => [
+                        styles.actionPrimaryBtn,
+                        { backgroundColor: isDark ? '#0284C7' : '#2563EB' },
+                        pressed && { opacity: 0.85 },
+                      ]}
+                    >
+                      <Ionicons name="layers-outline" size={16} color="#FFFFFF" />
+                      <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '700' }}>Otevřít Hub předmětu</Text>
+                    </Pressable>
+                  )}
                   <Pressable
                     onPress={() => {
+                      const target = selectedSubject;
                       setSelectedSubject(null);
-                      onNavigateToTasks?.();
+                      onNavigateToTasks?.(target);
                     }}
                     style={({ pressed }) => [
                       styles.actionPrimaryBtn,
@@ -858,8 +872,9 @@ export function ScheduleScreen({
 
                   <Pressable
                     onPress={() => {
+                      const target = selectedSubject;
                       setSelectedSubject(null);
-                      onNavigateToTextbooks?.();
+                      onNavigateToTextbooks?.(target);
                     }}
                     style={({ pressed }) => [
                       styles.actionSecondaryBtn,
@@ -872,7 +887,7 @@ export function ScheduleScreen({
                   >
                     <Ionicons name="book-outline" size={18} color={theme.text} />
                     <Text style={[styles.actionSecondaryText, { color: theme.text }]}>
-                      Otevřít učebnici v paměti
+                      Otevřít učebnice k předmětu
                     </Text>
                   </Pressable>
                 </View>
@@ -904,37 +919,31 @@ const styles = StyleSheet.create({
     letterSpacing: isIOS ? -0.5 : 0,
   },
   weekSelector: {
-    minHeight: 64,
     flexDirection: 'row',
     borderRadius: radius.medium,
     padding: 4,
     borderWidth: 1,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 3,
     marginTop: 2,
   },
   dayTab: {
-    minHeight: 56,
+    minHeight: 48,
     paddingHorizontal: 2,
     minWidth: 0,
     flex: 1,
     alignItems: 'center',
-    paddingVertical: 10,
+    justifyContent: 'center',
+    paddingVertical: 8,
     borderRadius: radius.medium - 4,
-    gap: 3,
+    gap: 2,
     position: 'relative',
   },
-  todayBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 4,
-    marginBottom: 2,
-  },
-  todayBadgeText: {
-    fontSize: 7.5,
-    fontWeight: '900',
-    letterSpacing: 0.3,
+  todayDotIndicator: {
+    position: 'absolute',
+    top: 6,
+    right: 10,
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
   },
   dayTabShort: {
     fontSize: 13.5,

@@ -187,5 +187,39 @@ export async function fetchStudentStudyData(token: string, uuIdentity: string) {
     listStudyEntities(token, uuIdentity, 'step/list'),
     listStudyEntities(token, uuIdentity, 'studyGroup/list'),
   ]);
-  return mapStudyData(assignments, certifications, steps, groups, uuIdentity);
+  const mapped = mapStudyData(assignments, certifications, steps, groups, uuIdentity);
+
+  // Automatická detekce reálných uuBookKit učebnic přímo z dat uuStudyEngine (studijní skupiny, kroky, zadání)
+  const groupNameMap = new Map(groups.map((g) => [g.oid, g.name]));
+  const rawEntities = [...groups, ...assignments, ...steps, ...certifications];
+  const bookKitRegex =
+    /https:\/\/[^/\s"'`<>]+\/uu-bookkit(?:-maing01|g01-main)\/(?:[0-9a-fA-F]{16,32}-)?([0-9a-fA-F]{32})/gi;
+  const discoveredBooksMap = new Map<
+    string,
+    { awid: string; baseUri: string; subjectId?: string; subjectName?: string }
+  >();
+
+  for (const entity of rawEntities) {
+    const serialized = JSON.stringify(entity);
+    if (!serialized.toLowerCase().includes('bookkit')) continue;
+    let m: RegExpExecArray | null;
+    bookKitRegex.lastIndex = 0;
+    while ((m = bookKitRegex.exec(serialized)) !== null) {
+      const awid = (m[1] || '').toLowerCase();
+      if (awid && !discoveredBooksMap.has(awid)) {
+        const groupOid = entity.studyGroupOid || entity.oid;
+        discoveredBooksMap.set(awid, {
+          awid,
+          baseUri: m[0].replace(/\/?$/, '/'),
+          subjectId: groupOid,
+          subjectName: (groupOid && groupNameMap.get(groupOid)) || entity.name,
+        });
+      }
+    }
+  }
+
+  return {
+    ...mapped,
+    discoveredBooks: Array.from(discoveredBooksMap.values()),
+  };
 }

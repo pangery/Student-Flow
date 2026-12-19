@@ -1,6 +1,25 @@
+import { createContext, useContext } from 'react';
 import { Platform, useColorScheme } from 'react-native';
 
 const isIOS = Platform.OS === 'ios';
+
+export type ThemeModePreference = 'system' | 'dark' | 'light';
+
+export type ThemeModeContextValue = {
+  mode: ThemeModePreference;
+  setMode: (mode: ThemeModePreference) => void;
+  cycleMode: () => void;
+};
+
+export const ThemeModeContext = createContext<ThemeModeContextValue>({
+  mode: 'system',
+  setMode: () => undefined,
+  cycleMode: () => undefined,
+});
+
+export function useThemeMode(): ThemeModeContextValue {
+  return useContext(ThemeModeContext);
+}
 
 // Barevná paleta pro tmavý režim
 export const darkColors = {
@@ -13,20 +32,20 @@ export const darkColors = {
   success: '#10B981',
   warning: '#F59E0B',
   danger: '#F43F5E',
-  background: '#090D16',
-  surface: '#111827',
-  surfaceElevated: '#162032',
+  background: '#080C14',
+  surface: '#0F172A',
+  surfaceElevated: '#152033',
   surfaceContainer: '#1E293B',
   surfaceVariant: '#334155',
-  text: '#FFFFFF',
+  text: '#F8FAFC',
   secondary: '#94A3B8',
   muted: '#64748B',
-  border: 'rgba(255,255,255,0.08)',
-  borderBright: 'rgba(255,255,255,0.16)',
+  border: 'rgba(255,255,255,0.07)',
+  borderBright: 'rgba(255,255,255,0.14)',
   cardShadow: '#000000',
-  cardShadowOpacity: 0.35,
+  cardShadowOpacity: 0.18,
   white: '#FFFFFF',
-  ripple: 'rgba(59,130,246,0.15)',
+  ripple: 'rgba(59,130,246,0.12)',
   isDark: true,
 };
 
@@ -49,12 +68,12 @@ export const lightColors = {
   text: '#0F172A', // Deep stark slate navy text
   secondary: '#64748B', // Elegant muted slate
   muted: '#94A3B8',
-  border: 'rgba(15,23,42,0.08)', // Crisp micro-border
-  borderBright: 'rgba(15,23,42,0.15)',
+  border: 'rgba(15,23,42,0.07)', // Crisp micro-border
+  borderBright: 'rgba(15,23,42,0.13)',
   cardShadow: '#0F172A',
-  cardShadowOpacity: 0.05,
+  cardShadowOpacity: 0.03,
   white: '#FFFFFF',
-  ripple: 'rgba(37,99,235,0.10)',
+  ripple: 'rgba(37,99,235,0.08)',
   isDark: false,
 };
 
@@ -63,9 +82,12 @@ export type ThemeColors = typeof darkColors;
 // Backwards-compatible default colors export
 export const colors = darkColors;
 
-// Responsive hook that listens to the phone's system Dark/Light mode
+// Responsive hook that respects manual theme preference or phone's system Dark/Light mode
 export function useAppTheme(): ThemeColors {
   const scheme = useColorScheme();
+  const { mode } = useContext(ThemeModeContext);
+  if (mode === 'dark') return darkColors;
+  if (mode === 'light') return lightColors;
   return scheme === 'dark' ? darkColors : lightColors;
 }
 

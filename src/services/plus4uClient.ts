@@ -64,8 +64,8 @@ export async function callUuCmd<T = any>(
   const stage = ucName.includes('listMTInfo')
     ? 'people'
     : ucName.includes('listMy')
-    ? 'diary'
-    : 'network';
+      ? 'diary'
+      : 'network';
 
   telemetry.call({
     uri: url,
@@ -119,6 +119,7 @@ export async function callUuCmd<T = any>(
   if (!body || typeof body !== 'object') {
     throw new UuAppError(`${ucName}: server nevrátil platná JSON data.`, res.status);
   }
+  ``
 
   telemetry.call({
     uri: url,

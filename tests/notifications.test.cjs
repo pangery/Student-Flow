@@ -67,10 +67,12 @@ test('registerForPushNotificationsAsync registers push token on physical device'
 });
 
 test('syncCurrentSemesterReminders schedules notifications for current semester items only', async () => {
+  const futureTaskDate = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+  const futureExamDate = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
   const currentTask = {
     id: 't-current',
     title: 'Frontend Clean Code',
-    dueDate: '2026-12-13T23:59:00Z',
+    dueDate: futureTaskDate,
     isCompleted: false,
     subjectName: 'Frontendové systémy',
   };
@@ -84,7 +86,7 @@ test('syncCurrentSemesterReminders schedules notifications for current semester 
   const currentExam = {
     id: 'e-current',
     title: 'Zkouška Frontend',
-    date: '2026-12-20T10:00:00Z',
+    date: futureExamDate,
     isCompleted: false,
     subjectName: 'Frontendové systémy',
   };

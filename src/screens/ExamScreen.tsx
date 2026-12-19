@@ -14,7 +14,9 @@ import {
   View,
 } from 'react-native';
 import { BottomSheet } from '../components/BottomSheet';
+import { FocusTimerCard } from '../components/FocusTimerCard';
 import { Screen } from '../components/Screen';
+import { exportIcsCalendar } from '../services/icsExport';
 import {
   type AvailableExamSlot,
   bookExamSlot,
@@ -739,6 +741,44 @@ export function ExamScreen({
           })}
         </ScrollView>
       </View>
+
+      {/* Focus režim (Pomodoro 25/5 min) a rychlý .ics export zkoušek */}
+      {viewMode === 'registered' && (
+        <View style={{ marginBottom: 14, gap: 10 }}>
+          <FocusTimerCard
+            subjectLabel={
+              sortedExams.find((e) => e.id === selectedExamId)
+                ? cleanSubjectName(sortedExams.find((e) => e.id === selectedExamId)?.subjectName)
+                : undefined
+            }
+          />
+          {realExamsInScope.length > 0 && (
+            <Pressable
+              onPress={() => exportIcsCalendar([], realExamsInScope, 'studentflow-zkousky.ics')}
+              style={({ pressed }) => [
+                {
+                  alignSelf: 'flex-start',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                  borderRadius: 12,
+                  backgroundColor: isDark ? 'rgba(16,185,129,0.14)' : '#ECFDF5',
+                  borderWidth: 1,
+                  borderColor: isDark ? 'rgba(16,185,129,0.3)' : '#A7F3D0',
+                },
+                pressed && { opacity: 0.75 },
+              ]}
+            >
+              <Ionicons name="calendar-outline" size={14} color={theme.success} />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: theme.success }}>
+                Exportovat zkoušky do kalendáře (.ics)
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      )}
 
       {viewMode === 'booking' ? (
         <View style={styles.bookingContainer}>

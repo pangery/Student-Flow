@@ -1,11 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useState } from 'react';
-import { ScrollView, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { isIOS } from '../theme/platform';
-import { colors, radius, spacing } from '../theme/theme';
-
+import { radius, spacing, useAppTheme, useThemeMode } from '../theme/theme';
 
 type Props = {
   onComplete: () => void;
@@ -15,46 +13,50 @@ type Props = {
 const slides: Array<{
   id: string;
   badge: string;
-  title: string; 
+  title: string;
   subtitle: string;
   icon: keyof typeof Ionicons.glyphMap;
-  gradient: readonly [string, string, ...string[]];
-  accent: string;
+  accentLight: string;
+  accentDark: string;
 }> = [
   {
     id: '1',
     badge: 'UNICORN UNIVERSITY',
     title: 'Vítej ve StudentFlow',
-    subtitle: 'Tvůj moderní kapesní asistent pro studium na Unicorn University.',
-    icon: 'school',
-    gradient: isIOS ? [colors.ink, '#0A2540', '#1A365D'] : [colors.ink, colors.blue, colors.violet],
-    accent: colors.blue,
+    subtitle: 'Tvůj čistý multiplatformní asistent pro studium na Unicorn University.',
+    icon: 'school-outline',
+    accentLight: '#2563EB',
+    accentDark: '#38BDF8',
   },
   {
     id: '2',
-    badge: 'ROZVRH & ÚKOLY',
+    badge: 'ROZVRH & POVINNOSTI',
     title: 'Měj přehled o každém dni',
-    subtitle: 'Aktuální denní rozvrh, deadliny úkolů i odpočet k důležitým zkouškám.',
-    icon: 'calendar',
-    gradient: isIOS ? ['#0A2540', '#184A7E', '#1461EB'] : [colors.navy, colors.blue, colors.cyan],
-    accent: colors.cyan,
+    subtitle: 'Aktuální denní i týdenní rozvrh, termíny úkolů, zkoušky a offline učebnice uuBookKit.',
+    icon: 'calendar-outline',
+    accentLight: '#0284C7',
+    accentDark: '#38BDF8',
   },
   {
     id: '3',
     badge: 'PLUS4U INTEGRACE',
     title: 'Připoj svůj školní účet',
-    subtitle: 'Zabezpečené přihlášení přes Plus4U OIDC s hardwarově šifrovaným tokenem.',
-    icon: 'shield-checkmark',
-    gradient: isIOS ? ['#112B5C', '#3A1C71', '#7A38D1'] : [colors.ink, colors.violet, colors.magenta],
-    accent: colors.violet,
+    subtitle: 'Zabezpečené přihlášení přes Plus4U OIDC nebo okamžité vyzkoušení s ukázkovými daty.',
+    icon: 'shield-checkmark-outline',
+    accentLight: '#7C3AED',
+    accentDark: '#C084FC',
   },
 ];
 
 export function OnboardingScreen({ onComplete, onLogin }: Props) {
+  const theme = useAppTheme();
+  const isDark = theme.isDark;
+  const { mode: themeMode, cycleMode } = useThemeMode();
   const [currentSlide, setCurrentSlide] = useState(0);
 
   const isLast = currentSlide === slides.length - 1;
   const slide = slides[currentSlide] ?? slides[0]!;
+  const accent = isDark ? slide.accentDark : slide.accentLight;
 
   const handleNext = () => {
     if (isLast) {
@@ -65,107 +67,181 @@ export function OnboardingScreen({ onComplete, onLogin }: Props) {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      {isIOS && (
-        <>
-          <View style={styles.glowTop} />
-          <View style={styles.glowBottom} />
-        </>
-      )}
-
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, gap: 20, width: "100%", maxWidth: 600, alignSelf: "center" }}>
-      {/* Top Header */}
-      <View style={styles.header}>
-        <View style={styles.logoRow}>
-          <View style={styles.logoBadge}>
-            <Ionicons name="sparkles" size={14} color={colors.white} />
-          </View>
-          <Text style={styles.logoText}>StudentFlow</Text>
-        </View>
-        {!isLast && (
-          <Pressable
-            onPress={onComplete}
-            style={({ pressed }) => [styles.skipButton, pressed && { opacity: 0.6 }]}
-          >
-            <Text style={styles.skipText}>Přeskočit</Text>
-          </Pressable>
-        )}
-      </View>
-
-      {/* Main Slide Card */}
-      <View style={styles.cardContainer}>
-        <LinearGradient
-          colors={slide.gradient}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.card}
-        >
-          <View style={styles.iconCircle}>
-            <Ionicons name={slide.icon} size={42} color={colors.white} />
-          </View>
-          <View style={styles.badgePill}>
-            <Text style={styles.badgeText}>{slide.badge}</Text>
-          </View>
-          <Text style={styles.title}>{slide.title}</Text>
-          <Text style={styles.subtitle}>{slide.subtitle}</Text>
-        </LinearGradient>
-      </View>
-
-      {/* Pagination Dots */}
-      <View style={styles.pagination}>
-        {slides.map((_, idx) => (
-          <Pressable
-            key={idx}
-            onPress={() => setCurrentSlide(idx)}
-            style={[
-              styles.dot,
-              currentSlide === idx ? styles.activeDot : styles.inactiveDot,
-              currentSlide === idx && { backgroundColor: slide.accent },
-            ]}
-          />
-        ))}
-      </View>
-
-      {/* Bottom Action Buttons */}
-      <View style={styles.bottomActions}>
-        {isLast ? (
-          <>
-            <Pressable
-              style={({ pressed }) => [
-                styles.loginPrimaryButton,
-                pressed && isIOS && { opacity: 0.85, transform: [{ scale: 0.98 }] },
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scrollContent}
+      >
+        {/* Top Header */}
+        <View style={styles.header}>
+          <View style={styles.logoRow}>
+            <View
+              style={[
+                styles.logoBadge,
+                { backgroundColor: isDark ? '#0284C7' : '#2563EB' },
               ]}
-              android_ripple={{ color: 'rgba(255,255,255,0.2)' }}
-              onPress={onLogin}
             >
-              <Ionicons name={isIOS ? 'key-outline' : 'lock-open-outline'} size={18} color={colors.white} />
-              <Text style={styles.loginPrimaryText}>Přihlásit přes Plus4U</Text>
-            </Pressable>
+              <Ionicons name="school" size={14} color="#FFFFFF" />
+            </View>
+            <Text style={[styles.logoText, { color: theme.text }]}>StudentFlow</Text>
+          </View>
 
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Pressable
+              onPress={cycleMode}
+              accessibilityRole="button"
+              accessibilityLabel="Přepnout vzhled"
               style={({ pressed }) => [
-                styles.secondaryButton,
+                styles.themeBtn,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                },
                 pressed && { opacity: 0.7 },
               ]}
-              onPress={onComplete}
             >
-              <Text style={styles.secondaryText}>Pokračovat bez přihlášení</Text>
+              <Ionicons
+                name={
+                  themeMode === 'system'
+                    ? 'contrast-outline'
+                    : themeMode === 'dark'
+                    ? 'moon-outline'
+                    : 'sunny-outline'
+                }
+                size={15}
+                color={theme.text}
+              />
             </Pressable>
-          </>
-        ) : (
-          <Pressable
-            style={({ pressed }) => [
-              styles.nextButton,
-              pressed && isIOS && { opacity: 0.85, transform: [{ scale: 0.98 }] },
+
+            {!isLast && (
+              <Pressable
+                onPress={onComplete}
+                style={({ pressed }) => [
+                  styles.skipButton,
+                  {
+                    backgroundColor: theme.surface,
+                    borderColor: theme.border,
+                  },
+                  pressed && { opacity: 0.7 },
+                ]}
+              >
+                <Text style={[styles.skipText, { color: theme.secondary }]}>Přeskočit</Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
+
+        {/* Main Slide Card */}
+        <View style={styles.cardContainer}>
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+                shadowColor: theme.cardShadow,
+                shadowOpacity: theme.cardShadowOpacity,
+              },
             ]}
-            android_ripple={{ color: 'rgba(255,255,255,0.2)' }}
-            onPress={handleNext}
           >
-            <Text style={styles.nextButtonText}>Pokračovat</Text>
-            <Ionicons name="arrow-forward" size={18} color={colors.white} />
-          </Pressable>
-        )}
-      </View>
+            <View
+              style={[
+                styles.iconCircle,
+                {
+                  backgroundColor: isDark ? `${accent}1F` : `${accent}14`,
+                  borderColor: isDark ? `${accent}40` : `${accent}30`,
+                },
+              ]}
+            >
+              <Ionicons name={slide.icon} size={38} color={accent} />
+            </View>
+            <View
+              style={[
+                styles.badgePill,
+                {
+                  backgroundColor: isDark ? `${accent}1A` : `${accent}12`,
+                  borderColor: isDark ? `${accent}38` : `${accent}28`,
+                },
+              ]}
+            >
+              <Text style={[styles.badgeText, { color: accent }]}>{slide.badge}</Text>
+            </View>
+            <Text style={[styles.title, { color: theme.text }]}>{slide.title}</Text>
+            <Text style={[styles.subtitle, { color: theme.secondary }]}>
+              {slide.subtitle}
+            </Text>
+          </View>
+        </View>
+
+        {/* Pagination Dots */}
+        <View style={styles.pagination}>
+          {slides.map((_, idx) => (
+            <Pressable
+              key={idx}
+              onPress={() => setCurrentSlide(idx)}
+              style={[
+                styles.dot,
+                currentSlide === idx
+                  ? [styles.activeDot, { backgroundColor: accent }]
+                  : [
+                      styles.inactiveDot,
+                      {
+                        backgroundColor: isDark
+                          ? 'rgba(255,255,255,0.16)'
+                          : '#CBD5E1',
+                      },
+                    ],
+              ]}
+            />
+          ))}
+        </View>
+
+        {/* Bottom Action Buttons */}
+        <View style={styles.bottomActions}>
+          {isLast ? (
+            <>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.loginPrimaryButton,
+                  { backgroundColor: isDark ? '#2563EB' : '#0F172A' },
+                  pressed && { opacity: 0.85 },
+                ]}
+                onPress={onLogin}
+              >
+                <Ionicons
+                  name={isIOS ? 'key-outline' : 'lock-open-outline'}
+                  size={17}
+                  color="#FFFFFF"
+                />
+                <Text style={styles.loginPrimaryText}>Přihlásit přes Plus4U</Text>
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  pressed && { opacity: 0.7 },
+                ]}
+                onPress={onComplete}
+              >
+                <Text style={[styles.secondaryText, { color: theme.secondary }]}>
+                  Pokračovat bez přihlášení
+                </Text>
+              </Pressable>
+            </>
+          ) : (
+            <Pressable
+              style={({ pressed }) => [
+                styles.nextButton,
+                { backgroundColor: isDark ? '#2563EB' : '#0F172A' },
+                pressed && { opacity: 0.85 },
+              ]}
+              onPress={handleNext}
+            >
+              <Text style={styles.nextButtonText}>Pokračovat</Text>
+              <Ionicons name="arrow-forward" size={17} color="#FFFFFF" />
+            </Pressable>
+          )}
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -174,28 +250,16 @@ export function OnboardingScreen({ onComplete, onLogin }: Props) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background,
-    justifyContent: 'space-between',
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
   },
-  glowTop: {
-    position: 'absolute',
-    width: 300,
-    height: 300,
-    borderRadius: 150,
-    backgroundColor: 'rgba(0,122,255,0.08)',
-    top: -100,
-    right: -80,
-  },
-  glowBottom: {
-    position: 'absolute',
-    width: 280,
-    height: 280,
-    borderRadius: 140,
-    backgroundColor: 'rgba(122,56,209,0.07)',
-    bottom: -60,
-    left: -80,
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'space-between',
+    gap: 20,
+    width: '100%',
+    maxWidth: 520,
+    alignSelf: 'center',
   },
   header: {
     flexDirection: 'row',
@@ -206,106 +270,107 @@ const styles = StyleSheet.create({
   logoRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 9,
   },
   logoBadge: {
-    width: 28,
-    height: 28,
+    width: 30,
+    height: 30,
     borderRadius: 9,
-    backgroundColor: colors.blue,
     alignItems: 'center',
     justifyContent: 'center',
   },
   logoText: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
-    color: colors.text,
-    letterSpacing: 0.2,
+    letterSpacing: -0.2,
+  },
+  themeBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   skipButton: {
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: radius.pill,
-    backgroundColor: 'rgba(0,0,0,0.04)',
+    borderWidth: 1,
   },
   skipText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '700',
-    color: colors.secondary,
   },
   cardContainer: {
     flex: 1,
     justifyContent: 'center',
-    paddingVertical: spacing.lg,
+    paddingVertical: spacing.md,
   },
   card: {
     borderRadius: radius.large,
     padding: spacing.xl,
-    gap: spacing.md,
+    gap: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: isIOS ? '#000' : colors.blue,
-    shadowOpacity: 0.18,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 12 },
-    elevation: 8,
-    minHeight: 340,
+    borderWidth: 1,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 4,
+    minHeight: 320,
   },
   iconCircle: {
-    width: 80,
-    height: 80,
-    borderRadius: isIOS ? 24 : radius.pill,
-    backgroundColor: 'rgba(255,255,255,0.16)',
+    width: 76,
+    height: 76,
+    borderRadius: 22,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 4,
   },
   badgePill: {
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 4,
     borderRadius: radius.pill,
+    borderWidth: 1,
   },
   badgeText: {
     fontSize: 10,
     fontWeight: '800',
-    color: colors.white,
-    letterSpacing: 1.3,
+    letterSpacing: 1.2,
   },
   title: {
-    fontSize: isIOS ? 26 : 24,
+    fontSize: isIOS ? 25 : 23,
     fontWeight: isIOS ? '800' : '700',
-    color: colors.white,
     textAlign: 'center',
-    marginTop: 4,
+    marginTop: 2,
+    letterSpacing: -0.3,
   },
   subtitle: {
     fontSize: 14,
-    color: 'rgba(255,255,255,0.8)',
     textAlign: 'center',
     lineHeight: 20,
-    paddingHorizontal: spacing.sm,
+    paddingHorizontal: spacing.xs,
   },
   pagination: {
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     gap: 8,
-    marginBottom: spacing.lg,
+    marginBottom: spacing.sm,
   },
   dot: {
-    height: 8,
-    borderRadius: 4,
+    height: 7,
+    borderRadius: 3.5,
   },
   activeDot: {
-    width: 24,
+    width: 22,
   },
   inactiveDot: {
-    width: 8,
-    backgroundColor: 'rgba(60,60,67,0.18)',
+    width: 7,
   },
   bottomActions: {
-    gap: 12,
+    gap: 10,
     paddingBottom: spacing.sm,
   },
   nextButton: {
@@ -313,18 +378,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: colors.blue,
-    paddingVertical: 16,
-    borderRadius: isIOS ? 18 : radius.pill,
-    shadowColor: colors.blue,
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
+    paddingVertical: 15,
+    borderRadius: 14,
   },
   nextButtonText: {
-    color: colors.white,
-    fontSize: 16,
+    color: '#FFFFFF',
+    fontSize: 15,
     fontWeight: '700',
   },
   loginPrimaryButton: {
@@ -332,27 +391,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: colors.blue,
-    paddingVertical: 16,
-    borderRadius: isIOS ? 18 : radius.pill,
-    shadowColor: colors.blue,
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
+    paddingVertical: 15,
+    borderRadius: 14,
   },
   loginPrimaryText: {
-    color: colors.white,
-    fontSize: 16,
+    color: '#FFFFFF',
+    fontSize: 15,
     fontWeight: '700',
   },
   secondaryButton: {
     alignItems: 'center',
-    paddingVertical: 12,
+    paddingVertical: 10,
   },
   secondaryText: {
-    color: colors.secondary,
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '600',
   },
 });
